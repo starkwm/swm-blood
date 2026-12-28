@@ -7,36 +7,45 @@ test "real control socket serves config commands and isolates a failed request" 
             std.sys.Fs.make_dir_all(dir)?
             defer { let _ = try std.sys.Fs.remove_tree(dir) }
             let path = "$dir/control.sock"
-            let socket = ipc.service.ControlSocket.open(ipc.server.Config { path: path.clone(), service_name: "swm" })?
+            let socket = ipc.service.ControlSocket.open(ipc.server.Config { path: path.clone(), service_name: "swm", json_payloads: true })?
             defer ipc.service.ControlSocket.close(move socket)
             let d = Daemon {}
-            let requests: Vec<Vec<str>> = [["gap", "8"], ["gap", "abc"], ["gap"]]
+            let requests: Vec<Vec<str>> = [["gap", "8"], ["gap", "9"], ["gap"]]
             for i in 0..requests.len() {
                 let client = ipc.client.Client.connect_with(ipc.client.Options { path: path.clone(), service_name: "swm" })?
                 defer ipc.client.Client.close(move client)
-                client.send_request(ipc.message.ControlRequest { command: "config", arguments: requests[i].clone() })?
+                let obj = std.json.object()
+                obj.push("version", num(if i == 1 { 1 } else { 2 }))
+                obj.push("id", string("request-$i"))
+                obj.push("command", wire_command("config", requests[i])?)
+                client.send<std.json.Value>(obj.finish())?
                 d.poll(socket, 0)?
                 d.poll(socket, 0)?
-                let response = client.receive_response()?
-                assert response.ok == (i != 1)
-                if i == 2 { assert response.value == .Some(.Str { value: "8" }) }
+                let response = client.receive<std.json.Value>()?
+                assert member(response, "id") == string("request-$i")
+                assert member(response, "ok") == boolean(i != 1)
+                if i == 2 { assert member(response, "message") == string("8") }
             }
         }
     }
 }
 
 test "failed reload restores rules and scoped settings" {
-    let d = Daemon { model: fixture() }
-    let _ = d.model.configure("gap", ["--space", "1", "8"])?
-    let _ = d.model.rule("add", ["label=old", "manage=off"])?
-    d.transaction(["begin", "25"])?
-    let _ = d.model.configure("gap", ["4"])?
-    assert d.model.rule("list", [])?.contains("old")
-    assert (try d.transaction(["commit", "26"])) is .Err(_)
-    d.transaction(["rollback", "25"])?
-    assert d.model.configure("gap", ["--space", "1"])? == "8"
-    assert d.model.configure("gap", [])? == "0"
-    assert d.model.rule("list", [])?.contains("old")
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            let d = Daemon { model: fixture() }
+            let _ = d.model.configure("gap", ["--space", "1", "8"])?
+            let _ = d.model.rule("add", ["label=old", "manage=off"])?
+            let token = d.transaction(["begin", "25"])?
+            let _ = d.model.configure("gap", ["4"])?
+            assert d.model.rule("list", [])?.contains("old")
+            assert (try d.transaction(["commit", "26"])) is .Err(_)
+            let _ = d.transaction(["rollback", token])?
+            assert d.model.configure("gap", ["--space", "1"])? == "8"
+            assert d.model.configure("gap", [])? == "0"
+            assert d.model.rule("list", [])?.contains("old")
+        }
+    }
 }
 
 test "reload exposes staged rules only to the script until commit" {
@@ -44,13 +53,14 @@ test "reload exposes staged rules only to the script until commit" {
         provide { Focus, std.sys.Host, macos.fake.Mac, macos.system.Mac, Native, Bridge, skylight.fake.WindowServer } {
             let d = Daemon {}
             let _ = d.model.rule("add", ["label=old", "manage=off"])?
-            d.transaction(["begin","25"])?
-            let token = std.json.Value.Str { value: "25" }
+            let key = d.transaction(["begin", "25"])?
+            assert key.len() == 36
+            let token = string(key)
             let _ = d.dispatch(ipc.message.ControlRequest { command: "rule", arguments: ["add", "label=new", "manage=on"], value: .Some(token.clone()) })?
             assert d.model.rule("list", [])?.contains("old")
             let staged = d.dispatch(ipc.message.ControlRequest { command: "rule", arguments: ["list"], value: .Some(token) })?
             assert staged.contains("new") && !staged.contains("old")
-            d.transaction(["commit","25"])?
+            let _ = d.transaction(["commit", key])?
             assert d.model.rule("list", [])? == staged
         }
     }

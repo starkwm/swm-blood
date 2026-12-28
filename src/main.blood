@@ -5,6 +5,7 @@ swm-blood — experimental macOS tiling window manager
 
 swm [start] [-c|--config PATH] [--log-level debug|info|warn|error]
 swm reload [-c|--config PATH]
+swm --generate-completion-script [bash|fish|zsh]
 swm query display|space|window [INDEX-OR-ID]
 swm query displays|spaces|windows [--display INDEX|--space INDEX|--window ID]
 swm config SETTING [--space current|INDEX] [VALUE]
@@ -45,18 +46,44 @@ pub fn main() -> u8 {
     }
 }
 
-fn send(path: str, cmd: str, args: Vec<str>) -> str needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error } {
+fn uuid() -> str needs { macos.system.Mac } {
+    let pool = macos.system.Mac.pool_push()
+    defer macos.system.Mac.pool_pop(pool)
+    let id = macos.system.Mac.send(macos.system.Mac.class(c"NSUUID"), macos.system.Mac.selector(c"UUID"))
+    macos.system.text_of(macos.system.Mac.send(id, macos.system.Mac.selector(c"UUIDString"))) ?? ""
+}
+
+fn socket_path() -> str needs { std.sys.Env, Native, macos.system.Mac } fails { Error } {
+    if std.sys.Env.var("SWM_SOCKET") is .Some(path) {
+        if !path.starts_with("/") || !path.ends_with(".sock") { fail invalid() }
+        return path.clone()
+    }
+    let pool = macos.system.Mac.pool_push()
+    defer macos.system.Mac.pool_pop(pool)
+    let fm = macos.system.Mac.send(macos.system.Mac.class(c"NSFileManager"), macos.system.Mac.selector(c"defaultManager"))
+    let url = macos.system.Mac.send(fm, macos.system.Mac.selector(c"temporaryDirectory"))
+    let dir = macos.system.text_of(macos.system.Mac.send(url, macos.system.Mac.selector(c"path"))) ?? ""
+    if dir.is_empty() { fail .Message("Cannot locate temporary directory.") }
+    std.path.join(dir, "swm_${Native.uid()}.sock")
+}
+
+fn send(path: str, cmd: str, args: Vec<str>) -> str needs { macos.system.Mac, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error } {
+    let id = uuid()
+    let obj = std.json.object()
+    obj.push("id", string(id))
+    obj.push("version", num(2))
+    obj.push("command", wire_command(cmd, args)?)
+    if std.sys.Env.var("SWM_RELOAD_TOKEN") is .Some(token) && !token.is_empty() { obj.push("transaction", string(token)) }
     let client = try {
         ipc.client.Client.connect_with(ipc.client.Options { path: path.clone(), service_name: "swm" })?
     } catch { e => fail .Message(e.message()) }
     defer ipc.client.Client.close(move client)
-    let token: Option<std.json.Value> = if std.sys.Env.var("SWM_RELOAD_TOKEN") is .Some(v) { .Some(.Str { value: v }) } else { .None }
-    let request = ipc.message.ControlRequest { value: token, command: cmd.clone(), arguments: args.clone() }
-    try { client.send_request(request)? } catch { e => fail .Message(e.message()) }
-    let response = try { client.receive_response()? } catch { e => fail .Message(e.message()) }
-    if !response.ok { fail .Message(response.error ?? "Command failed.") }
-    if response.value is .Some(.Str { value }) { return value.clone() }
-    ""
+    try { client.send<std.json.Value>(obj.finish())? } catch { e => fail .Message(e.message()) }
+    let response = try { client.receive<std.json.Value>()? } catch { e => fail .Message(e.message()) }
+    if member(response, "id").as_str() != .Some(id) { fail .Message("Unexpected IPC response ID.") }
+    let message = raw(member(response, "message"))?
+    if member(response, "ok").as_bool() != .Some(true) { fail .Message(message) }
+    message
 }
 
 fn run(args: Vec<str>) -> str needs { std.Unsafe, Focus,
@@ -65,11 +92,17 @@ fn run(args: Vec<str>) -> str needs { std.Unsafe, Focus,
     std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll,
     std.sys.Signals, std.sys.Process, std.sys.Stdio,
 } fails { Error } {
-    if args.contains("--help") || args.contains("-h") || args.get_cloned(0) == .Some("help") { return USAGE.clone() }
-    if args.get_cloned(0) == .Some("--version") { return "swm-blood 0.1.0-dev" }
+    if args.contains("--help") || args.contains("-h") || args.get_cloned(0) == .Some("help") { return usage(args) }
+    if args.get_cloned(0) == .Some("--generate-completion-script") {
+        let shell = std.sys.Env.var("SHELL") ?? "/bin/zsh"
+        let parts = shell.split("/")
+        let name = parts.pop() ?? "zsh"
+        return completion(args.get_cloned(1) ?? name)?
+    }
+    if args.get_cloned(0) == .Some("--version") || args.get_cloned(0) == .Some("-v") { return "swm-blood 0.1.0-dev" }
     let home = std.sys.Env.var("HOME") ?? ""
     if home.is_empty() { fail .Message("HOME is unset.") }
-    let socket = std.path.join(home, ".config/swm-blood/control.sock")
+    let socket = socket_path()?
     let cmd = args.get_cloned(0) ?? "start"
     if cmd == "start" || cmd == "reload" || cmd == "-c" || cmd == "--config" || cmd == "--log-level" {
         let start: u64 = if !args.is_empty() && (cmd == "start" || cmd == "reload") { 1 } else { 0 }
@@ -83,15 +116,20 @@ fn run(args: Vec<str>) -> str needs { std.Unsafe, Focus,
         let exists = try { std.sys.Fs.exists(config)? } catch { _ => fail .Message("Cannot inspect $config.") }
         if !exists && (explicit || cmd == "reload") { fail .Message("Configuration not found: $config") }
         if cmd == "reload" {
-            let token = "${std.sys.Process.pid()}"
             let cmdline = script(config)?
+            let token = send(socket, "reload", ["begin", "${std.sys.Process.pid()}"])?
             cmdline.args[0] = "SWM_RELOAD_TOKEN=$token"
-            let _ = send(socket, "reload", ["begin", token.clone()])?
             let completed = try std.sys.Process.run_status(cmdline)
             let ok = match completed { .Ok(out) => out.status == .Code { code: 0 }, .Err(_) => false }
             let _ = send(socket, "reload", [if ok { "commit" } else { "rollback" }, token])?
             if !ok { fail .Message("Configuration failed.") }
         } else {
+            if Native.uid() == 0 || Native.euid() == 0 { fail .Message("Cannot run swm as root.") }
+            let lock = "${socket[0..socket.len() - 5]}.pid"
+            let fd = try { std.sys.Fs.open(lock, .ReadWriteCreateNoFollow)? } catch { _ => fail .Message("Cannot open lock file.") }
+            defer std.sys.Fs.close_quiet(move fd)
+            // F_TLOCK takes the same POSIX record lock as Swift's F_SETLK.
+            if Native.lock(fd.borrow().raw_fd(), 2, 0) != 0 { fail .Message("Another swm daemon is running.") }
             serve(socket, if exists { config.clone() } else { "" }, level)?
         }
         return ""
@@ -105,14 +143,14 @@ fn run(args: Vec<str>) -> str needs { std.Unsafe, Focus,
     result
 }
 
-// Put this executable first so an installed Swift swm cannot receive the script's commands.
+// Resolve swm to this build while the configuration runs.
 fn script(path: str) -> std.sys.Command needs { std.sys.Process, std.sys.Env } fails { Error } {
     let exe = try { std.sys.Process.self_path()? } catch { _ => fail .Message("Cannot locate swm.") }
     let dir = std.path.parent(exe) ?? "."
     let search = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
     let cmd = std.sys.command("/usr/bin/env")
     let file = if path.starts_with("/") { path.clone() } else { "./$path" }
-    cmd.args = ["SWM_RELOAD_TOKEN=", "PATH=$dir:$search", "/bin/sh", "-c", r#"if [ -x "$1" ]; then exec "$1"; else exec /bin/sh "$1"; fi"#, "swm", file]
+    cmd.args = ["SWM_RELOAD_TOKEN=", "PATH=$dir:$search", "/bin/sh", "-c", r#"if [ -f "$1" ] && [ ! -x "$1" ]; then /bin/chmod u+x "$1" || exit 1; fi; if [ -x "$1" ]; then exec "$1"; else exec /bin/sh "$1"; fi"#, "swm", file]
     cmd.stdout = .Inherit
     cmd.stderr = .Inherit
     cmd

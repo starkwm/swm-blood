@@ -1,12 +1,32 @@
 namespace swm
 
-struct Rule {
-    properties: Map<str, str> = Map.new()
-    app: Option<regex.Matcher> = .None
-    title: Option<regex.Matcher> = .None
+@repr(C) @derive(Copy)
+struct TextRange { start: u64, length: u64 }
+
+// Foundation takes UTF-16 ranges. Keep autoreleased expressions local to this call.
+priv fn match_pattern(pattern: str, value: Option<str>) -> bool needs { Bridge, macos.system.Mac } {
+    let pool = macos.system.Mac.pool_push()
+    defer macos.system.Mac.pool_pop(pool)
+    let source = macos.system.cf_string(pattern)
+    if source == 0 { return false }
+    defer macos.system.Mac.release(source)
+    let re = Bridge.compile(macos.system.Mac.class(c"NSRegularExpression"), macos.system.Mac.selector(c"regularExpressionWithPattern:options:error:"), source, 0, 0)
+    if re == 0 { return false }
+    let .Some(input) = value else { return true }
+    let text = macos.system.cf_string(input)
+    if text == 0 { return false }
+    defer macos.system.Mac.release(text)
+    let length = macos.system.Mac.send(text, macos.system.Mac.selector(c"length"))
+    Bridge.matches(re, macos.system.Mac.selector(c"numberOfMatchesInString:options:range:"), text, 0, TextRange { start: 0, length }) > 0
 }
 
-fn management(rules: Vec<Rule>, w: Window) -> Option<bool> {
+struct Rule {
+    properties: Map<str, str> = Map.new()
+    app: Option<str> = .None
+    title: Option<str> = .None
+}
+
+fn management(rules: Vec<Rule>, w: Window) -> Option<bool> needs { Bridge, macos.system.Mac } {
     let result: Option<bool> = .None
     for rule in rules {
         if rule.matches(w) && rule.properties.lookup("manage") is .Some(value) { result = .Some(value == "on") }
@@ -14,7 +34,7 @@ fn management(rules: Vec<Rule>, w: Window) -> Option<bool> {
     result
 }
 
-fn Rule.matches(r: Rule, w: Window) -> bool {
+fn Rule.matches(r: Rule, w: Window) -> bool needs { Bridge, macos.system.Mac } {
     for key in r.properties.keys_view() {
         let inverted = key.ends_with("!")
         if key == "bundle-id" || key == "bundle-id!" {
@@ -22,15 +42,15 @@ fn Rule.matches(r: Rule, w: Window) -> bool {
         }
     }
     if r.app is .Some(a) {
-        if w.app.is_empty() || regex.is_match(a, w.app) == r.properties.contains("app!") { return false }
+        if w.app.is_empty() || match_pattern(a, .Some(w.app.clone())) == r.properties.contains("app!") { return false }
     }
     if r.title is .Some(t) {
-        if w.title.is_empty() || regex.is_match(t, w.title) == r.properties.contains("title!") { return false }
+        if w.title.is_empty() || match_pattern(t, .Some(w.title.clone())) == r.properties.contains("title!") { return false }
     }
     true
 }
 
-fn Rule.parse(args: Vec<str>) -> Rule fails { Error } {
+fn Rule.parse(args: Vec<str>) -> Rule needs { Bridge, macos.system.Mac } fails { Error } {
     let rule = Rule {}
     for arg in args {
         let eq = arg.find("=") ?? 0
@@ -41,8 +61,8 @@ fn Rule.parse(args: Vec<str>) -> Rule fails { Error } {
         if rule.properties.contains(name) || rule.properties.contains("$name!") { fail .Message("Duplicate property '$name'.") }
         match key {
             "app" | "app!" | "title" | "title!" => {
-                let pattern = try { regex.Matcher.compile(value, regex.CompileOptions {})? } catch { _ => fail .Message("Invalid pattern '$value'.") }
-                if name == "app" { rule.app = .Some(move pattern) } else { rule.title = .Some(move pattern) }
+                if !match_pattern(value, .None) { fail .Message("Invalid pattern '$value'.") }
+                if name == "app" { rule.app = .Some(value.clone()) } else { rule.title = .Some(value.clone()) }
             }
             "bundle-id" | "bundle-id!" => {}
             "grid" => validate_grid(value)?
@@ -60,7 +80,7 @@ fn Rule.parse(args: Vec<str>) -> Rule fails { Error } {
     rule
 }
 
-fn Manager.rule(mut m: Manager, action: str, args: Vec<str>) -> str fails { Error } {
+fn Manager.rule(mut m: Manager, action: str, args: Vec<str>) -> str needs { Bridge, macos.system.Mac } fails { Error } {
     match action {
         "add" => {
             let rule = Rule.parse(args)?
@@ -106,7 +126,7 @@ struct Placement {
     grid_spec: str = ""
 }
 
-fn placement(rules: Vec<Rule>, w: Window) -> Placement {
+fn placement(rules: Vec<Rule>, w: Window) -> Placement needs { Bridge, macos.system.Mac } {
     let result = Placement {}
     for r in rules {
         if !r.matches(w) { continue }
@@ -146,19 +166,32 @@ priv fn validate_grid(text: str) fails { Error } {
 // Keep a receipt per action so a later manual move survives the next desktop scan.
 fn Manager.apply_placements(mut m: Manager) needs { std.sys.Stdio, Bridge, macos.system.Mac } {
     let completed = Map.new<u32, Placement>()
+    let moving = Map.new<u32, Transfer>()
     for i in 0..m.windows.len() {
         let w = m.windows[i].clone()
         let desired = placement(m.rules, w)
         let done = m.placed.get(w.id) ?? Placement {}
         if desired.display.is_empty() && desired.space.is_empty() && desired.grid_spec.is_empty() { continue }
+        if m.rule_moves.lookup(w.id) is .Some(t) && done.space == desired.space {
+            if w.space() != t.target {
+                moving.insert(w.id, t.clone())
+                completed.insert(w.id, done)
+                continue
+            }
+            if t.frame is .Some(r) && (try place(w, r)) is .Ok(_) { m.windows[i].frame = r }
+        }
         if w.visible && !w.minimized && !w.fullscreen {
             if desired.display != done.display || desired.space != done.space {
                 let ready = true
                 if !desired.space.is_empty() {
                     if (try m.destination(w, desired.space)) is .Ok(id) {
                         if (try move_space(w, id)) is .Err(e) {
+                            ready = false
                             std.sys.Stdio.eprintln("swm: rule for ${w.id}: ${e.message()}")
-                        } else if w.space() != id { m.windows[i].visible = false }
+                        } else if w.space() != id {
+                            m.windows[i].visible = false
+                            if (try m.transfer_to(w, id)) is .Ok(t) { moving.insert(w.id, t) }
+                        }
                     } else { ready = false }
                 } else if !desired.display.is_empty() {
                     ready = false
@@ -193,5 +226,6 @@ fn Manager.apply_placements(mut m: Manager) needs { std.sys.Stdio, Bridge, macos
         }
         completed.insert(w.id, done)
     }
+    m.rule_moves = move moving
     m.placed = move completed
 }

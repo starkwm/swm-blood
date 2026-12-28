@@ -1,6 +1,7 @@
 namespace swm
 
 struct Reload {
+    pid: u64
     token: str
     motion: Motion
     defaults: Settings
@@ -18,18 +19,21 @@ struct Daemon {
     refused: Map<u32, macos.Rect> = Map.new()
 }
 
-fn Daemon.transaction(mut d: Daemon, args: Vec<str>) fails { Error } {
+fn Daemon.transaction(mut d: Daemon, args: Vec<str>) -> str needs { macos.system.Mac } fails { Error } {
     if args.len() != 2 { fail invalid() }
     if args[0] == "begin" {
         if d.reload.is_some() { fail .Message("Reload already in progress.") }
-        let _ = number(args[1])?
+        let pid = number(args[1])?
+        if pid > 2147483647 { fail invalid() }
+        let token = uuid()
+        if token.is_empty() { fail .Message("Could not create reload token.") }
         let settings = Map.new<u64, Settings>()
         for s in d.model.spaces { settings.insert(s.id, s.settings.clone()) }
         d.reload = .Some(Reload {
-            token: args[1].clone(), motion: d.model.motion.clone(), defaults: d.model.defaults.clone(), settings
+            pid, token: token.clone(), motion: d.model.motion.clone(), defaults: d.model.defaults.clone(), settings
             staged: Manager {}
         })
-        return
+        return token
     }
     let .Some(saved) = d.reload else { fail .Message("No active reload.") }
     if saved.token != args[1] { fail .Message("Invalid reload token.") }
@@ -44,6 +48,7 @@ fn Daemon.transaction(mut d: Daemon, args: Vec<str>) fails { Error } {
         d.model.rules = saved.staged.rules.clone()
     } else { fail invalid() }
     d.reload = .None
+    ""
 }
 
 fn Daemon.reflow(mut d: Daemon, insertion: u32) needs { std.sys.Stdio, Bridge, Native, macos.system.Mac } {
@@ -126,7 +131,10 @@ fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str ne
             let value = d.model.rule(action, rest)?
             if !value.is_empty() { return value }
         }
-        "reload" => d.transaction(args)?
+        "reload" => {
+            let token = d.transaction(args)?
+            if action == "begin" { return token }
+        }
         "space" => {
             if action != "activate" || rest.len() != 1 { fail invalid() }
             let index = number(rest[0])?
@@ -183,17 +191,20 @@ fn Daemon.poll(mut d: Daemon, socket: ipc.service.Socket, delay: u64) needs { st
     for event in move events {
         match move event {
             .Request { id, request } => {
+                let envelope = request.value.clone() ?? std.json.Value.Null
+                let wire_id = member(envelope, "id").as_str() ?? ""
                 let response = try {
+                    let request = decode_request(envelope)?
                     if request.command == "space" || request.command == "window" || request.command == "display" || request.command == "query" { d.refresh()? }
                     let output = d.dispatch(request)?
                     ipc.message.ControlResponse.with_value(.Str { value: output })
                 } catch { e => ipc.message.ControlResponse.failure(e.message()) }
                 if d.submitted is .Some(transfer) {
-                    d.pending.push(Confirmation { id, transfer: transfer.clone(), deadline: macos.system.uptime_ns() + 2_000_000_000 })
+                    d.pending.push(Confirmation { id, wire_id, transfer: transfer.clone(), deadline: macos.system.uptime_ns() + 2_000_000_000 })
                     d.submitted = .None
-                } else { ipc.service.ControlSocket.reply(socket, id, ipc.server.Reply { response }) }
+                } else { ipc.service.ControlSocket.reply(socket, id, wire_reply(wire_id, response)) }
             }
-            .InvalidRequest { id, error } => ipc.service.ControlSocket.reply(socket, id, ipc.server.Reply { response: ipc.message.ControlResponse.failure(error) })
+            .InvalidRequest { id, error } => ipc.service.ControlSocket.reply(socket, id, wire_reply("", ipc.message.ControlResponse.failure(error)))
             _ => {}
         }
     }
@@ -224,7 +235,7 @@ fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
     skylight.windows.Windows, skylight.spaces.Spaces, ipc.service.ControlSocket, std.sys.Process, std.sys.Env, std.sys.Signals, std.sys.Stdio,
 } fails { Error } {
     if !macos.ax.Accessibility.is_trusted(true) { fail .Message("Grant Accessibility permission to swm and restart.") }
-    let socket = try { ipc.service.ControlSocket.open(ipc.server.Config { path: path.clone(), service_name: "swm" })? } catch { e => fail .Message(e.message()) }
+    let socket = try { ipc.service.ControlSocket.open(ipc.server.Config { path: path.clone(), service_name: "swm", json_payloads: true })? } catch { e => fail .Message(e.message()) }
     defer ipc.service.ControlSocket.close(move socket)
     let signals = try { std.sys.Signals.open([.Int, .Term])? } catch { _ => fail .Message("Cannot install signal handlers.") }
     defer close_signals(move signals)
@@ -288,9 +299,9 @@ fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
             macos.loop.MainLoop.cancel(l, 2)
             reconcile_watches(mut watches, l, macos.apps.Apps.running())
             if d.reload is .Some(saved) {
-                let pid = std.num.parse_u64(saved.token) ?? 0
+                let pid = saved.pid
                 if (try std.sys.Process.kill(pid, 0)) is .Err(_) {
-                    d.transaction(["rollback", saved.token.clone()])?
+                    let _ = d.transaction(["rollback", saved.token.clone()])?
                 }
             }
             if (try d.refresh()) is .Err(e) { std.sys.Stdio.eprintln("swm: ${e.message()}") }

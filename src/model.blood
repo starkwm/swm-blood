@@ -42,6 +42,7 @@ struct Window {
 fn Window.space(w: Window) -> u64 { w.spaces.get_cloned(0) ?? 0 }
 
 struct Manager {
+    rule_moves: Map<u32, Transfer> = Map.new()
     minimum: Map<u32, macos.Size> = Map.new()
     workers: Map<i32, Batch> = Map.new()
     next_frame: Map<u32, u64> = Map.new()
@@ -134,7 +135,7 @@ fn reason(w: Window, manual: Option<bool>, managed: Option<bool>, s: Settings) -
     ""
 }
 
-fn Manager.classify(mut m: Manager) {
+fn Manager.classify(mut m: Manager) needs { Bridge, macos.system.Mac } {
     for w in mut m.windows {
         let settings = m.defaults.clone()
         for space in m.spaces {
@@ -144,7 +145,7 @@ fn Manager.classify(mut m: Manager) {
     }
 }
 
-fn Manager.plan(mut m: Manager, insertion: u32) -> Map<u32, macos.Rect> {
+fn Manager.plan(mut m: Manager, insertion: u32) -> Map<u32, macos.Rect> needs { Bridge, macos.system.Mac } {
     m.classify()
     let frames = Map.new<u32, macos.Rect>()
     for space in mut m.spaces {

@@ -4,8 +4,8 @@ Lock {
       name: "ipc"
       url: "https://github.com/starkwm/stark-blood.git"
       version: "0.5.0"
-      commit: "712ff421e1c7e55b43953eff6a8a502cda256343"
-      hash: "blake3:4ab9bdff35fa6f52966b2496cda7251201e4ff38d0fcc2993f0dc8eac7338153"
+      commit: "d744103ea2921e670c73f9e19d9eebf7065e74a4"
+      hash: "blake3:a9502b546930c5a90cdbbfee4d0c092d27903b618ee107c921ce2f88e42ad509"
       path: "pkg/ipc"
       caps: [.Clock, .Fs, .Net]
       allow_ffi: true
@@ -14,26 +14,17 @@ Lock {
       name: "macos"
       url: "https://github.com/starkwm/stark-blood.git"
       version: "0.5.0"
-      commit: "712ff421e1c7e55b43953eff6a8a502cda256343"
+      commit: "d744103ea2921e670c73f9e19d9eebf7065e74a4"
       hash: "blake3:079e0908e2b70e9c5a7d595276af29b0dfa3247a2289874d22e77cf02d6dd80b"
       path: "pkg/macos"
       allow_ffi: true
       allow_callbacks: ["stark_macos_app_changed", "stark_macos_layout_changed", "stark_macos_ready", "stark_macos_tap"]
     }
     LockedDep {
-      name: "regex"
-      url: "https://github.com/anomalyco/blood.git"
-      version: "0.1.0"
-      ref: "refs/tags/v0.0.22"
-      commit: "0d07ddcf89721ce27cff19f8a346029fc0f28937"
-      hash: "blake3:14f10015cc60b0571aab3d6ad581a14a88347a122ba13e1e3426c3dc47bdcd93"
-      path: "pkg/regex"
-    }
-    LockedDep {
       name: "skylight"
       url: "https://github.com/starkwm/stark-blood.git"
       version: "0.5.0"
-      commit: "712ff421e1c7e55b43953eff6a8a502cda256343"
+      commit: "d744103ea2921e670c73f9e19d9eebf7065e74a4"
       hash: "blake3:93103c6c6704fc6a8f79f1066d1082ce43478bfdf61fae53ff8fa9d0cffed8b2"
       path: "pkg/skylight"
       deps: ["macos"]

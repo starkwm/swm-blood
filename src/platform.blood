@@ -1,6 +1,9 @@
 namespace swm
 
 shareable extern service Native {
+    fn uid() -> u32 = "getuid"
+    fn euid() -> u32 = "geteuid"
+    fn lock(fd: i32, operation: i32, length: i64) -> i32 = "lockf"
     fn group() -> u64 = "dispatch_group_create"
     fn queue(priority: i64, flags: u64) -> u64 = "dispatch_get_global_queue"
     fn submit(group: u64, queue: u64, context: u64, work: std.ffi.CFn<fn(u64)>) = "dispatch_group_async_f"

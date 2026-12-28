@@ -18,7 +18,7 @@ The source is Blood. It uses [stark-blood](https://github.com/starkwm/stark-bloo
 
 ## Try it
 
-From this checkout, build the binary and start with an empty configuration. Stop any other window manager first. The Blood daemon uses its own socket at `~/.config/swm-blood/control.sock`. Both window managers can run at once and would compete for the same windows.
+From this checkout, build the binary and start with an empty configuration. Stop any other window manager first. Swift and Blood share the per-user socket and lock file. Starting one while the other holds the lock will fail.
 
 ```fish
 blood pkg fetch
@@ -46,7 +46,7 @@ Press Ctrl-C in the daemon terminal to stop it. Switching to float or stopping l
 
 ## Configuration
 
-Without `--config`, startup reads `~/.config/swm/swmrc` if present. Only use a trusted file. It executes with the daemon's permissions and can run arbitrary programs. Executable files use their own interpreter. Other files run with `/bin/sh`. The script gets the directory containing the Blood binary first on PATH.
+Without `--config`, startup reads `~/.config/swm/swmrc` if present. Only use a trusted file. It executes with the daemon's permissions and can run arbitrary programs. The launcher makes regular files executable for their owner. Use a shebang to choose the interpreter. The script gets the directory containing the Blood binary first on PATH.
 
 ```sh
 #!/bin/sh
@@ -63,10 +63,10 @@ See [commands](docs/commands.md) or run `./swm --help`.
 
 ## Differences from Swift swm
 
-- Use the Blood binary for both the daemon and the client. The IPC formats differ.
+- The client and daemon use Swift’s version 2 JSON protocol. For isolated testing, set `SWM_SOCKET` to an absolute path ending in `.sock` in a private directory. Never run two daemons against the same desktop.
 - Workspace, Accessibility and SkyLight events trigger scans. A periodic scan catches missed notifications. Windows awaiting Accessibility can appear as pending. Master and dwindle remember refused tile sizes. Windows can still overlap if their minimum sizes cannot fit.
 - Animation writes run in per-application batches on dispatch workers at up to 60 Hz. Scheduling uses display refresh rates and a timer. Discovery and focus still use synchronous Accessibility calls. Pointer focus uses a listen-only event tap with a polling fallback. Desktop focus uses private SkyLight calls.
-- Rule patterns use Blood's regex engine. Shell completion generation is unavailable.
+- Rule patterns use Foundation’s NSRegularExpression. Use `swm --generate-completion-script fish`, `bash` or `zsh` for command and subcommand completion.
 - Space operations use private Objective-C methods. The daemon checks signatures and waits for confirmation. After a timeout, query state before trying again.
 
 ## Development

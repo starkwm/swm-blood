@@ -1,0 +1,184 @@
+namespace swm
+
+fn member(v: std.json.Value, key: str) -> std.json.Value { v.get(key) ?? .Null }
+
+fn variant(v: std.json.Value) -> str fails { Error } {
+    if v is .Object { keys, values } {
+        if keys.len() == 1 && values[0].is_object() { return keys[0].clone() }
+    }
+    fail invalid()
+}
+
+fn raw(v: std.json.Value) -> str fails { Error } {
+    if v.is_number() { return v.encode() }
+    if v.as_str() is .Some(s) { return s.clone() }
+    fail invalid()
+}
+
+fn first(v: std.json.Value) -> std.json.Value fails { Error } { member(member(v, variant(v)?), "_0") }
+
+fn change_arg(v: std.json.Value) -> str fails { Error } {
+    let n = raw(first(v)?)?
+    if variant(v)? == "relative" { return if signed(n) { n.clone() } else { "+$n" } }
+    if variant(v)? != "absolute" || signed(n) { fail invalid() }
+    n
+}
+
+fn target_arg(v: std.json.Value) -> str fails { Error } {
+    let key = variant(v)?
+    match key {
+        "previous" => "prev"
+        "focused" => ""
+        "direction" | "index" | "id" => raw(first(v)?)?
+        "selected" | "cyclic" => {
+            let nested = first(v)?
+            let which = variant(nested)?
+            match which {
+                "previous" => "prev"
+                "focused" => ""
+                "index" | "id" => raw(first(nested)?)?
+                _ => which.clone()
+            }
+        }
+        _ => key.clone()
+    }
+}
+
+fn config_args(key: str, body: std.json.Value) -> Vec<str> fails { Error } {
+    let args: Vec<str> = []
+    for i in 0..KEYS.len() { if key == KEYS[i] { args.push(SETTINGS[i].clone()) } }
+    if args.is_empty() { fail invalid() }
+    if key == "animationDuration" || key == "animationEasing" || key == "focusFollowsMouse" {
+        let v = member(body, "_0")
+        if !v.is_null() { args.push(raw(v)?) }
+        return args
+    }
+    let scope = member(body, "scope")
+    match variant(scope)? {
+        "global" => {}
+        "currentSpace" => { args.push("--space"); args.push("current") }
+        "space" => { args.push("--space"); args.push(raw(first(scope)?)?) }
+        _ => fail invalid()
+    }
+    let v = member(body, "_1")
+    if key == "padding" {
+        if !v.is_array() || v.len() > 4 { fail invalid() }
+        for i in 0..v.len() {
+            let item = v.at(i) ?? .Null
+            let side = raw(member(item, "side"))?
+            if !SIDES.contains(side) { fail invalid() }
+            args.push("--$side")
+            args.push(change_arg(member(item, "change"))?)
+        }
+    } else if !v.is_null() {
+        args.push(match key {
+            "layout" => raw(v)?
+            "preserveSplit" => match v.as_bool() { .Some(b) => if b { "on" } else { "off" }, .None => fail invalid() }
+            "masterPlacement" => raw(first(v)?)?
+            _ => change_arg(v)?
+        })
+    }
+    args
+}
+
+fn window_args(key: str, x: std.json.Value, y: std.json.Value) -> Vec<str> fails { Error } {
+    if key == "focusCycle" || key == "swapCycle" {
+        return [if key == "focusCycle" { "focus" } else { "swap" }, raw(x)?]
+    }
+    let target = target_arg(x)?
+    if key == "focus" || key == "warp" || key == "minimize" || key == "unminimize" {
+        if target == "" { return [key.clone()] }
+        return [key.clone(), target]
+    }
+    let action = match key {
+        "focusMaster" => "focus"
+        "swapWithMaster" => "swap"
+        "splitRatio" => "split-ratio"
+        "layout" => "float"
+        "swapSplit" => "swap-split"
+        "toggleSplit" => "toggle-split"
+        "display" | "space" => "move"
+        _ => key.clone()
+    }
+    let args: Vec<str> = [action]
+    if !target.is_empty() { args.push("--window"); args.push(target) }
+    match key {
+        "focusMaster" | "swapWithMaster" => args.push("master")
+        "layout" => args.push(match raw(y)? { "tile" => "off", "float" => "on", "toggle" => "toggle", _ => fail invalid() })
+        "swap" => args.push(raw(y)?)
+        "splitRatio" => args.push(change_arg(y)?)
+        "display" | "space" => { args.push("--$key"); args.push(target_arg(y)?) }
+        "grid" => for k in GRID_KEYS { args.push(raw(member(y, k))?) }
+        "move" | "resize" => {
+            if variant(y)? == "absolute" { args.push("--absolute") }
+            else if variant(y)? != "relative" { fail invalid() }
+            let xy = first(y)?
+            args.push(raw(member(xy, "first"))?)
+            args.push(raw(member(xy, "second"))?)
+        }
+        "swapSplit" | "toggleSplit" => {}
+        _ => fail invalid()
+    }
+    args
+}
+
+fn decode_request(envelope: std.json.Value) -> ipc.message.ControlRequest fails { Error } {
+    if member(envelope, "version").as_u64() != .Some(2) { fail .Message("Expected IPC request version 2.") }
+    if !member(envelope, "id").is_str() { fail invalid() }
+    let cmd = member(envelope, "command")
+    let domain = variant(cmd)?
+    let body = member(cmd, domain)
+    let inner = member(body, "_0")
+    let args: Vec<str> = []
+    let name = domain.clone()
+    if domain == "query" {
+        let kind = raw(inner)?
+        let sel = member(body, "_1")
+        let which = variant(sel)?
+        let index = first(sel)?
+        if which != "none" && index.is_null() {
+            if kind != "${which}s" { fail invalid() }
+            args.push(which.clone())
+        } else {
+            args.push(kind)
+            if which != "none" { args.push("--$which"); args.push(raw(index)?) }
+        }
+    } else if domain == "spaceActivate" {
+        name = "space"
+        args = ["activate", raw(member(body, "index"))?]
+    } else if domain == "displayFocus" {
+        name = "display"
+        args = ["focus", target_arg(inner)?]
+    } else {
+        let key = variant(inner)?
+        let fields = member(inner, key)
+        let x = member(fields, "_0")
+        match domain {
+            "config" => args = config_args(key, fields)?
+            "window" => args = window_args(key, x, member(fields, "_1"))?
+            "reload" => args = [key.clone(), raw(member(fields, if key == "begin" { "processID" } else { "token" }))?]
+            "rule" => {
+                args.push(key.clone())
+                if key == "add" {
+                    if !x.is_array() { fail invalid() }
+                    for i in 0..x.len() { args.push(raw(x.at(i) ?? .Null)?) }
+                } else if key == "remove" { args.push(raw(x)?) }
+            }
+            _ => fail invalid()
+        }
+    }
+    let token = member(envelope, "transaction")
+    ipc.message.ControlRequest { command: name, arguments: args, value: if token.is_str() { .Some(token) } else { .None } }
+}
+
+fn wire_reply(id: str, response: ipc.message.ControlResponse) -> ipc.server.Reply<ipc.message.ControlResponse> {
+    let obj = std.json.object()
+    obj.push("id", string(id))
+    obj.push("ok", boolean(response.ok))
+    if response.ok { obj.push("message", response.value.clone() ?? string("")) }
+    else {
+        obj.push("message", string(response.error ?? "Command failed."))
+        obj.push("errorCode", string("invalidRequest"))
+    }
+    ipc.server.Reply { response: ipc.message.ControlResponse.with_value(obj.finish()) }
+}

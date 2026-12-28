@@ -5,6 +5,7 @@ Package {
     entry: "swm.main"
     ffi: Ffi {
         symbols: [
+            "getuid", "geteuid", "lockf",
             "dispatch_group_*", "dispatch_release", "dispatch_get_global_queue", "swm_apply_frames", "memcpy", "CGDisplayModeGetRefreshRate",
             "swm_pointer_moved", "@indirect", "dlsym", "dlopen", "dlclose",
             "CGEventSourceButtonState",
@@ -26,12 +27,11 @@ Package {
         Batch { name: "tests", marks: [.Test, .Leaf], include: ["src/*_tests.blood"] }
     ]
     deps: [
-        Dep { name: "regex", source: .Blood }
         Dep {
             name: "macos"
             source: .Git {
                 url: "https://github.com/starkwm/stark-blood.git"
-                rev: "712ff421e1c7e55b43953eff6a8a502cda256343"
+                rev: "d744103ea2921e670c73f9e19d9eebf7065e74a4"
                 path: "pkg/macos"
             }
             allow_ffi: true
@@ -46,7 +46,7 @@ Package {
             name: "ipc"
             source: .Git {
                 url: "https://github.com/starkwm/stark-blood.git"
-                rev: "712ff421e1c7e55b43953eff6a8a502cda256343"
+                rev: "d744103ea2921e670c73f9e19d9eebf7065e74a4"
                 path: "pkg/ipc"
             }
             caps: [.Clock, .Fs, .Net]
@@ -56,7 +56,7 @@ Package {
             name: "skylight"
             source: .Git {
                 url: "https://github.com/starkwm/stark-blood.git"
-                rev: "712ff421e1c7e55b43953eff6a8a502cda256343"
+                rev: "d744103ea2921e670c73f9e19d9eebf7065e74a4"
                 path: "pkg/skylight"
             }
             allow_ffi: true

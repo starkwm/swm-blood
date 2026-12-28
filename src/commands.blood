@@ -187,6 +187,12 @@ fn Manager.focus_display(m: Manager, target: str) needs { std.Unsafe, Focus, Nat
 
 fn Manager.command(mut m: Manager, action: str, move args: Vec<str>) needs { std.sys.Stdio, std.Unsafe, Focus, Native, macos.system.Mac, macos.apps.Apps, macos.ax.Accessibility } fails { Error } {
     if action == "focus" || action == "warp" || action == "minimize" || action == "unminimize" {
+        if action == "focus" && args.contains("master") {
+            let selected = m.select(take_option(mut args, "--window")? ?? "")?
+            if args.len() != 1 { fail invalid() }
+            focus_window(m.neighbour(selected, "master", true)?)?
+            return
+        }
         if args.len() > 1 || (args.is_empty() && (action == "focus" || action == "unminimize")) { fail invalid() }
         let target = args.get_cloned(0) ?? ""
         let w = if action == "minimize" || action == "unminimize" || target == "recent" || target.is_empty() || (try number(target)) is .Ok(_) {

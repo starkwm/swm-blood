@@ -80,7 +80,7 @@ test "window operations reject tiled moves and adjust the nearest persistent spl
 }
 
 test "daemon refuses an untrusted launch before opening the socket" {
-    provide { std.sys.Host, macos.fake.Mac, macos.system.Mac, Bridge, Native, ipc.fake.Bus, skylight.fake.Spaces } {
+    provide { std.sys.Host, macos.fake.Mac, macos.system.Mac, Bridge, Native, ipc.fake.Bus, skylight.fake.WindowServer } {
         macos.fake.Control.permit(false)
         assert (try serve("/tmp/swm-test.sock", "", "info")) is .Err(.Message("Grant Accessibility permission to swm and restart."))
     }

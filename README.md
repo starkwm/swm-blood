@@ -64,7 +64,7 @@ See [commands](docs/commands.md) or run `./swm --help`.
 ## Differences from Swift swm
 
 - Use the Blood binary for both the daemon and the client. The IPC formats differ.
-- Desktop changes are polled. Inventory covers movable Accessibility windows of regular applications. A missing or inaccessible window can be absent from queries. Apps that reject a tile can overlap neighbours. There is no minimum-size learning.
+- Workspace, Accessibility and SkyLight events trigger scans. A periodic scan catches missed notifications. Windows awaiting Accessibility can appear as pending. Apps that reject a tile can overlap neighbours. There is no minimum-size learning.
 - Animations and focus changes use synchronous Accessibility calls. A slow application can delay other updates. Pointer focus is approximate, and a display with no visible window gets a cursor warp only.
 - Rule patterns use Blood's regex engine. Shell completion generation is unavailable.
 - Space operations use private Objective-C methods. The daemon checks signatures and waits for confirmation. After a timeout, query state before trying again.

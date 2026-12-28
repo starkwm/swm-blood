@@ -64,7 +64,7 @@ fn Daemon.reflow(mut d: Daemon, insertion: u32) needs { std.sys.Stdio, Bridge, m
 }
 
 fn Daemon.refresh(mut d: Daemon) needs {
-    std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.ax.Accessibility, macos.apps.Apps, macos.windows.Windows, skylight.spaces.Spaces,
+    std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.ax.Accessibility, macos.apps.Apps, macos.windows.Windows, skylight.windows.Windows, skylight.spaces.Spaces,
 } fails { Error } {
     let previous = d.model.focus
     d.model.scan()?
@@ -135,7 +135,7 @@ fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str ne
 
 fn Daemon.poll(mut d: Daemon, socket: ipc.service.Socket, delay: u64) needs {
     std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.ax.Accessibility, macos.apps.Apps, macos.windows.Windows,
-    skylight.spaces.Spaces, ipc.service.ControlSocket,
+    skylight.windows.Windows, skylight.spaces.Spaces, ipc.service.ControlSocket,
 } fails { Error } {
     let events = try { ipc.service.ControlSocket.poll(socket, .Some(delay))? } catch { e => fail .Message(e.message()) }
     for event in move events {
@@ -156,7 +156,7 @@ fn Daemon.poll(mut d: Daemon, socket: ipc.service.Socket, delay: u64) needs {
 
 fn Daemon.startup(mut d: Daemon, socket: ipc.service.Socket, config: str, signals: std.sys.SignalWatcher) needs {
     std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.ax.Accessibility, macos.apps.Apps, macos.windows.Windows,
-    skylight.spaces.Spaces, ipc.service.ControlSocket, std.sys.Process, std.sys.Env, std.sys.Signals,
+    skylight.windows.Windows, skylight.spaces.Spaces, ipc.service.ControlSocket, std.sys.Process, std.sys.Env, std.sys.Signals,
 } fails { Error } {
     let cmd = script(config)?
     let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true }
@@ -175,8 +175,8 @@ fn Daemon.startup(mut d: Daemon, socket: ipc.service.Socket, config: str, signal
 }
 
 fn serve(path: str, config: str, level: str) needs {
-    Bridge, Native, macos.system.Mac, macos.loop.MainLoop, macos.ax.Accessibility, macos.apps.Apps, macos.windows.Windows,
-    skylight.spaces.Spaces, ipc.service.ControlSocket, std.sys.Process, std.sys.Env, std.sys.Signals, std.sys.Stdio,
+    Bridge, Native, macos.system.Mac, macos.loop.MainLoop, macos.ax.Changes, macos.lifecycle.Lifecycle, skylight.events.Events, macos.ax.Accessibility, macos.apps.Apps, macos.windows.Windows,
+    skylight.windows.Windows, skylight.spaces.Spaces, ipc.service.ControlSocket, std.sys.Process, std.sys.Env, std.sys.Signals, std.sys.Stdio,
 } fails { Error } {
     if !macos.ax.Accessibility.is_trusted(true) { fail .Message("Grant Accessibility permission to swm and restart.") }
     let socket = try { ipc.service.ControlSocket.open(ipc.server.Config { path: path.clone(), service_name: "swm" })? } catch { e => fail .Message(e.message()) }
@@ -188,11 +188,27 @@ fn serve(path: str, config: str, level: str) needs {
     if ipc.service.ControlSocket.poll_fd(socket) is .Some(fd) {
         try { macos.loop.MainLoop.watch(l, fd)? } catch { _ => fail .Message("Cannot watch control socket.") }
     }
+    let stream = (try skylight.events.Events.start()) is .Ok(_)
+    defer { if stream { skylight.events.Events.stop() } }
+    let sky = if stream { skylight.events.Events.poll_fd() } else { -1 }
+    if sky >= 0 { try { macos.loop.MainLoop.watch(l, sky)? } catch { _ => fail .Message("Cannot watch SkyLight.") } }
+    defer { if sky >= 0 { macos.loop.MainLoop.unwatch(l, sky) } }
+    let _ = macos.lifecycle.Lifecycle.prohibit_activation()
+    let life = try { macos.lifecycle.Lifecycle.observe(l)? } catch { _ => fail .Message("Cannot observe workspace.") }
+    defer macos.lifecycle.Lifecycle.unobserve(l)
+    try { macos.apps.Apps.observe(l)? } catch { _ => fail .Message("Cannot observe applications.") }
+    defer macos.apps.Apps.unobserve(l)
+    let watches = Vec.new_linear<Watch>()
+    defer stop_watches(move watches, l)
+    reconcile_watches(mut watches, l, macos.apps.Apps.running())
     let d = Daemon { level: level.clone() }
     d.refresh()?
     if level == "debug" || level == "info" { std.sys.Stdio.eprintln("swm: Listening on $path") }
     if !config.is_empty() { d.startup(socket, config, signals)? }
-    macos.loop.MainLoop.after(l, 1, 300_000_000)
+    let fallback: u64 = if stream { 3_000_000_000 } else { 300_000_000 }
+    let queued = false
+    if stream { subscribe_windows(d.model) }
+    macos.loop.MainLoop.after(l, 1, fallback)
     loop {
         if (std.sys.Signals.try_recv(signals) ?? .None).is_some() { break }
         d.poll(socket, 0)?
@@ -204,7 +220,23 @@ fn serve(path: str, config: str, level: str) needs {
         }
         let delay: u64 = if !d.model.animations.is_empty() { 16_666_667 } else if d.model.motion.follow != "off" { 50_000_000 } else { 300_000_000 }
         let event = try { macos.loop.MainLoop.next(l, .Some(delay))? } catch { _ => fail .Message("Main loop failed.") }
-        if event == .Some(.Timer(1)) {
+        let dirty = match event {
+            .Some(.App(_)) => true
+            .Some(.Ready(fd)) => {
+                if fd == life { !macos.lifecycle.Lifecycle.drain(l).is_empty() }
+                else if fd == sky { !skylight.events.Events.drain_events().is_empty() }
+                else { changed(watches, fd) }
+            }
+            _ => false
+        }
+        if dirty && !queued {
+            queued = true
+            macos.loop.MainLoop.after(l, 2, 16_000_000)
+        }
+        if event == .Some(.Timer(1)) || event == .Some(.Timer(2)) {
+            queued = false
+            macos.loop.MainLoop.cancel(l, 2)
+            reconcile_watches(mut watches, l, macos.apps.Apps.running())
             if d.reload is .Some(saved) {
                 let pid = std.num.parse_u64(saved.token) ?? 0
                 if (try std.sys.Process.kill(pid, 0)) is .Err(_) {
@@ -212,7 +244,9 @@ fn serve(path: str, config: str, level: str) needs {
                 }
             }
             if (try d.refresh()) is .Err(e) { std.sys.Stdio.eprintln("swm: ${e.message()}") }
-            macos.loop.MainLoop.after(l, 1, 300_000_000)
+            if stream { subscribe_windows(d.model) }
+            let retry = Native.pressed(0, 0) != 0
+            macos.loop.MainLoop.after(l, 1, if retry { 100_000_000 } else { fallback })
         }
     }
 }

@@ -165,7 +165,7 @@ priv fn Manager.collect(mut m: Manager, app: macos.apps.App, visible: Set<u32>) 
     for i in 0..macos.system.Mac.array_count(list) {
         let el = macos.system.Mac.array_value(list, i)
         let id = window_id(el)
-        if id == 0 || text_attribute(el, "AXRole") != "AXWindow" || !settable(el, "AXPosition") { continue }
+        if id == 0 || text_attribute(el, "AXRole") != "AXWindow" { continue }
         let .Some(frame) = read_frame(el) else { continue }
         if !frame.is_valid() { continue }
         let spaces: Vec<u64> = []
@@ -176,17 +176,20 @@ priv fn Manager.collect(mut m: Manager, app: macos.apps.App, visible: Set<u32>) 
             frame, display: owner(m.displays, frame), spaces, visible: visible.contains(id)
             title: text_attribute(el, "AXTitle"), subrole: text_attribute(el, "AXSubrole")
             minimized: flag(el, "AXMinimized"), fullscreen: flag(el, "AXFullScreen")
-            resizable: settable(el, "AXSize"), dialog: is_dialog(el)
+            movable: settable(el, "AXPosition"), resizable: settable(el, "AXSize"), dialog: is_dialog(el)
         })
     }
 }
 
-fn Manager.scan(mut m: Manager) needs { Native, macos.system.Mac, macos.apps.Apps, macos.ax.Accessibility, macos.windows.Windows, skylight.spaces.Spaces } fails { Error } {
+fn Manager.scan(mut m: Manager) needs { Native, macos.system.Mac, macos.apps.Apps, macos.ax.Accessibility, macos.windows.Windows, skylight.windows.Windows, skylight.spaces.Spaces } fails { Error } {
     let pool = macos.system.Mac.pool_push()
     defer macos.system.Mac.pool_pop(pool)
     let old_display = m.current_display()
     let snapshot = try { skylight.spaces.Spaces.snapshot()? } catch { _ => fail .Message("Cannot read Spaces.") }
+    if !snapshot.is_complete() { fail .Message("Space transition in progress.") }
     let screens = displays()
+    let rows = macos.windows.Windows.window_list(true, true)
+    let .Some(front) = rows else { fail .Message("Window list unavailable.") }
     let spaces: Vec<Space> = []
     for d in snapshot.displays {
         for screen in mut screens {
@@ -210,15 +213,36 @@ fn Manager.scan(mut m: Manager) needs { Native, macos.system.Mac, macos.apps.App
     m.active = 0
     if snapshot.active_space_id is .Some(id) { m.active = id.value }
     let visible = Set.new<u32>()
-    let rows = macos.windows.Windows.window_list(true, true) ?? []
-    for row in rows { if row.layer == 0 { let _ = visible.insert(row.id) } }
+    for row in front { if row.layer == 0 { let _ = visible.insert(row.id) } }
     m.windows.clear()
     let apps = macos.apps.Apps.running()
     for app in apps {
-        if app.kind == .Regular { m.collect(app, visible) }
+        if app.kind != .Background { m.collect(app, visible) }
+    }
+    let known = Set.new<u32>()
+    for w in m.windows { let _ = known.insert(w.id) }
+    let server = skylight.windows.Windows.windows(snapshot.all_space_ids()) ?? []
+    for row in server {
+        if row.parent != 0 || row.level != 0 || known.contains(row.id) { continue }
+        for app in apps {
+            if app.pid != row.owner.pid || app.kind != .Regular { continue }
+            let ids = skylight.spaces.Spaces.space_ids(row.id) ?? []
+            let spaces: Vec<u64> = []
+            for sid in ids { spaces.push(sid.value) }
+            m.windows.push(Window {
+                id: row.id, pid: app.pid, app: app.name.clone(), bundle: app.bundle_id.clone() ?? ""
+                frame: row.frame, display: owner(m.displays, row.frame), spaces, visible: visible.contains(row.id)
+                has_ax: false, movable: false, resizable: false, layer: .Some(row.level)
+            })
+            let _ = known.insert(row.id)
+            break
+        }
     }
     let order = Map.new<u32, u64>()
-    for i in 0..rows.len() { order.insert(rows[i].id, i) }
+    for i in 0..front.len() { order.insert(front[i].id, i) }
+    for w in mut m.windows {
+        if order.lookup(w.id) is .Some(i) { w.layer = .Some(front[i].layer) }
+    }
     m.windows.sort_by { a, b => (order.get(a.id) ?? std.u64.MAX).cmp(order.get(b.id) ?? std.u64.MAX) }
     let focus = macos.ax.Accessibility.focused_window_id() ?? 0
     if focus != m.focus && m.focus != 0 { m.recent = m.focus }

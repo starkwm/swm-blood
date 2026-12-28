@@ -1,0 +1,119 @@
+namespace swm
+
+// Private entry points are optional. Keep all indirect calls inside this adapter.
+extern service Focus {
+    fn open(name: std.ffi.CStr, flags: i32) -> u64 = "dlopen"
+    fn close(lib: u64) -> i32 = "dlclose"
+    fn lookup(lib: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    @indirect
+    fn connection(fp: u64) -> i32
+    @indirect
+    fn find(fp: u64, connection: i32, window: i32, options: i32, relative: i32, mut screen: macos.system.CPoint, mut local: macos.system.CPoint, mut id: u32, mut owner: i32) -> i32
+    @indirect
+    fn serial(fp: u64, owner: i32, mut psn: u64) -> i32
+    @indirect
+    fn front(fp: u64, mut psn: u64, id: u32, options: u32) -> i32
+    @indirect
+    fn post(fp: u64, mut psn: u64, bytes: [u8]) -> i32
+}
+
+@derive(Copy)
+struct Hit { id: u32, owner: i32 }
+
+fn hit_test(p: macos.Point) -> Option<Hit> needs { std.Unsafe, Focus } {
+    let lib = Focus.open(c"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", 6)
+    if lib == 0 { return .None }
+    defer { let _ = Focus.close(lib) }
+    let find = Focus.lookup(lib, c"SLSFindWindowAndOwner")
+    let connection = Focus.lookup(lib, c"SLSMainConnectionID")
+    if find == 0 || connection == 0 { return .None }
+    let point = macos.system.CPoint { x: p.x, y: p.y }
+    let local = macos.system.CPoint { x: 0.0, y: 0.0 }
+    let id: u32 = 0
+    let owner: i32 = 0
+    if Focus.find(find, Focus.connection(connection), 0, 1, 0, mut point, mut local, mut id, mut owner) != 0 || id == 0 { return .None }
+    .Some(Hit { id, owner })
+}
+
+priv fn record(id: u32, kind: u8, transition: u8) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    for _ in 0..248 { bytes.push(0) }
+    bytes[4] = 248
+    bytes[8] = kind
+    if transition == 0 {
+        bytes[58] = 16
+        for i in 32..48 { bytes[i] = 255 }
+    } else { bytes[138] = transition }
+    for i in 0..4 { bytes[60 + i] = ((id.to_u64() >> (i * 8)) & 255).to_u8() }
+    bytes
+}
+
+fn focus_hit(hit: Hit, previous: u32) -> bool needs { std.Unsafe, Focus, macos.system.Mac } {
+    let lib = Focus.open(c"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", 6)
+    if lib == 0 { return false }
+    defer { let _ = Focus.close(lib) }
+    let serial = Focus.lookup(lib, c"SLSGetConnectionPSN")
+    let front = Focus.lookup(lib, c"_SLPSSetFrontProcessWithOptions")
+    let post = Focus.lookup(lib, c"SLPSPostEventRecordTo")
+    let psn: u64 = 0
+    if serial == 0 || front == 0 || post == 0 || Focus.serial(serial, hit.owner, mut psn) != 0 { return false }
+    if previous != 0 {
+        if Focus.post(post, mut psn, record(previous, 13, 2)) != 0 { return false }
+        macos.system.sleep_ns(40_000_000)
+        if Focus.post(post, mut psn, record(hit.id, 13, 1)) != 0 { return false }
+    }
+    Focus.front(front, mut psn, hit.id, 512) == 0 &&
+        Focus.post(post, mut psn, record(hit.id, 1, 0)) == 0 &&
+        Focus.post(post, mut psn, record(hit.id, 2, 0)) == 0
+}
+
+// The listen-only tap runs on the main run loop. A single bit distinguishes
+// physical movement from cursor warps, which must not trigger focus.
+@c_fn("swm_pointer_moved")
+priv fn moved(_proxy: u64, kind: u32, event: u64, state: u64) -> u64 needs { macos.system.Mac } {
+    if kind == 5 { macos.system.set_word(state, 0, 1) }
+    else { macos.system.Mac.tap_enable(macos.system.word(state, 1), true) }
+    event
+}
+
+struct PointerMonitor { state: u64 = 0, attempted: bool = false }
+
+fn PointerMonitor.stop(mut monitor: PointerMonitor) needs { macos.system.Mac } {
+    monitor.attempted = false
+    if monitor.state == 0 { return }
+    let port = macos.system.word(monitor.state, 1)
+    let source = macos.system.word(monitor.state, 2)
+    macos.system.Mac.tap_enable(port, false)
+    macos.system.Mac.source_invalidate(source)
+    macos.system.Mac.port_invalidate(port)
+    macos.system.Mac.release(source)
+    macos.system.Mac.release(port)
+    macos.system.Mac.free(monitor.state)
+    monitor.state = 0
+}
+
+fn PointerMonitor.changed(mut monitor: PointerMonitor) -> bool needs { Native, macos.system.Mac } {
+    if !monitor.attempted {
+        monitor.attempted = true
+        let state = macos.system.words(3)
+        if state == 0 { return true }
+        let port = macos.system.Mac.tap_create(1, 0, 1, 32, Native.pointer_callback(), state)
+        if port == 0 { macos.system.Mac.free(state); return true }
+        let source = macos.system.Mac.tap_source(0, port, 0)
+        if source == 0 {
+            macos.system.Mac.port_invalidate(port)
+            macos.system.Mac.release(port)
+            macos.system.Mac.free(state)
+            return true
+        }
+        macos.system.set_word(state, 1, port)
+        macos.system.set_word(state, 2, source)
+        macos.system.Mac.loop_add(macos.system.Mac.main_loop(), source, macos.system.default_mode())
+        macos.system.Mac.tap_enable(port, true)
+        monitor.state = state
+    }
+    if monitor.state == 0 { return true }
+    if macos.system.word(monitor.state, 0) == 0 { return false }
+    macos.system.set_word(monitor.state, 0, 0)
+    true
+}

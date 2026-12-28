@@ -1,24 +1,26 @@
 namespace swm
 
 test "real control socket serves config commands and isolates a failed request" {
-    provide { std.sys.Host, ipc.Live, macos.fake.Mac, macos.system.Mac, Native, Bridge, skylight.fake.WindowServer } {
-        let dir = "/tmp/swm-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
-        std.sys.Fs.make_dir_all(dir)?
-        defer { let _ = try std.sys.Fs.remove_tree(dir) }
-        let path = "$dir/control.sock"
-        let socket = ipc.service.ControlSocket.open(ipc.server.Config { path: path.clone(), service_name: "swm" })?
-        defer ipc.service.ControlSocket.close(move socket)
-        let d = Daemon {}
-        let requests: Vec<Vec<str>> = [["gap", "8"], ["gap", "abc"], ["gap"]]
-        for i in 0..requests.len() {
-            let client = ipc.client.Client.connect_with(ipc.client.Options { path: path.clone(), service_name: "swm" })?
-            defer ipc.client.Client.close(move client)
-            client.send_request(ipc.message.ControlRequest { command: "config", arguments: requests[i].clone() })?
-            d.poll(socket, 0)?
-            d.poll(socket, 0)?
-            let response = client.receive_response()?
-            assert response.ok == (i != 1)
-            if i == 2 { assert response.value == .Some(.Str { value: "8" }) }
+    provide { std.Unsafe } {
+        provide { Focus, std.sys.Host, ipc.Live, macos.fake.Mac, macos.system.Mac, Native, Bridge, skylight.fake.WindowServer } {
+            let dir = "/tmp/swm-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+            std.sys.Fs.make_dir_all(dir)?
+            defer { let _ = try std.sys.Fs.remove_tree(dir) }
+            let path = "$dir/control.sock"
+            let socket = ipc.service.ControlSocket.open(ipc.server.Config { path: path.clone(), service_name: "swm" })?
+            defer ipc.service.ControlSocket.close(move socket)
+            let d = Daemon {}
+            let requests: Vec<Vec<str>> = [["gap", "8"], ["gap", "abc"], ["gap"]]
+            for i in 0..requests.len() {
+                let client = ipc.client.Client.connect_with(ipc.client.Options { path: path.clone(), service_name: "swm" })?
+                defer ipc.client.Client.close(move client)
+                client.send_request(ipc.message.ControlRequest { command: "config", arguments: requests[i].clone() })?
+                d.poll(socket, 0)?
+                d.poll(socket, 0)?
+                let response = client.receive_response()?
+                assert response.ok == (i != 1)
+                if i == 2 { assert response.value == .Some(.Str { value: "8" }) }
+            }
         }
     }
 }
@@ -38,38 +40,42 @@ test "failed reload restores rules and scoped settings" {
 }
 
 test "reload exposes staged rules only to the script until commit" {
-    provide { std.sys.Host, macos.fake.Mac, macos.system.Mac, Native, Bridge, skylight.fake.WindowServer } {
-        let d = Daemon {}
-        let _ = d.model.rule("add", ["label=old", "manage=off"])?
-        d.transaction(["begin","25"])?
-        let token = std.json.Value.Str { value: "25" }
-        let _ = d.dispatch(ipc.message.ControlRequest { command: "rule", arguments: ["add", "label=new", "manage=on"], value: .Some(token.clone()) })?
-        assert d.model.rule("list", [])?.contains("old")
-        let staged = d.dispatch(ipc.message.ControlRequest { command: "rule", arguments: ["list"], value: .Some(token) })?
-        assert staged.contains("new") && !staged.contains("old")
-        d.transaction(["commit","25"])?
-        assert d.model.rule("list", [])? == staged
+    provide { std.Unsafe } {
+        provide { Focus, std.sys.Host, macos.fake.Mac, macos.system.Mac, Native, Bridge, skylight.fake.WindowServer } {
+            let d = Daemon {}
+            let _ = d.model.rule("add", ["label=old", "manage=off"])?
+            d.transaction(["begin","25"])?
+            let token = std.json.Value.Str { value: "25" }
+            let _ = d.dispatch(ipc.message.ControlRequest { command: "rule", arguments: ["add", "label=new", "manage=on"], value: .Some(token.clone()) })?
+            assert d.model.rule("list", [])?.contains("old")
+            let staged = d.dispatch(ipc.message.ControlRequest { command: "rule", arguments: ["list"], value: .Some(token) })?
+            assert staged.contains("new") && !staged.contains("old")
+            d.transaction(["commit","25"])?
+            assert d.model.rule("list", [])? == staged
+        }
     }
 }
 
 test "startup runs a non-executable script with spaces in the path and rejects failure" {
-    provide { std.sys.Host, ipc.Live, macos.fake.Mac, macos.system.Mac, Native, Bridge, skylight.fake.WindowServer } {
-        provide { std.sys.Signals.Test } {
-            let dir = "/tmp/swm-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
-            std.sys.Fs.make_dir_all(dir)?
-            defer { let _ = try std.sys.Fs.remove_tree(dir) }
-            let path = "$dir/control.sock"
-            let socket = ipc.service.ControlSocket.open(ipc.server.Config { path: path.clone(), service_name: "swm" })?
-            defer ipc.service.ControlSocket.close(move socket)
-            let signals = std.sys.Signals.open([.Int, .Term])?
-            defer close_signals(move signals)
-            let d = Daemon {}
-            let file = "$dir/test script"
-            std.sys.write_text(file, "echo configured > '$dir/marker'\n")?
-            d.startup(socket, file, signals)?
-            assert std.sys.Fs.read_text("$dir/marker")? == "configured\n"
-            std.sys.write_text(file, "exit 2\n")?
-            assert (try d.startup(socket, file, signals)) is .Err(_)
+    provide { std.Unsafe } {
+        provide { Focus, std.sys.Host, ipc.Live, macos.fake.Mac, macos.system.Mac, Native, Bridge, skylight.fake.WindowServer } {
+            provide { std.sys.Signals.Test } {
+                let dir = "/tmp/swm-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+                std.sys.Fs.make_dir_all(dir)?
+                defer { let _ = try std.sys.Fs.remove_tree(dir) }
+                let path = "$dir/control.sock"
+                let socket = ipc.service.ControlSocket.open(ipc.server.Config { path: path.clone(), service_name: "swm" })?
+                defer ipc.service.ControlSocket.close(move socket)
+                let signals = std.sys.Signals.open([.Int, .Term])?
+                defer close_signals(move signals)
+                let d = Daemon {}
+                let file = "$dir/test script"
+                std.sys.write_text(file, "echo configured > '$dir/marker'\n")?
+                d.startup(socket, file, signals)?
+                assert std.sys.Fs.read_text("$dir/marker")? == "configured\n"
+                std.sys.write_text(file, "exit 2\n")?
+                assert (try d.startup(socket, file, signals)) is .Err(_)
+            }
         }
     }
 }

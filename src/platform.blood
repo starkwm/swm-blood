@@ -1,6 +1,8 @@
 namespace swm
 
 extern service Native {
+    @c_symbol("swm_pointer_moved")
+    fn pointer_callback() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>
     fn uuid(display: u32) -> u64 = "CGDisplayCreateUUIDFromDisplayID"
     fn uuid_text(allocator: u64, uuid: u64) -> u64 = "CFUUIDCreateString"
     fn rect(object: u64, selector: u64) -> macos.system.CRect = "objc_msgSend"
@@ -298,9 +300,12 @@ fn place(w: Window, r: macos.Rect) needs { macos.system.Mac } fails { Error } {
     if resize && !set_attribute(el, "AXSize", size) { fail .Message("Cannot resize window.") }
 }
 
-fn focus_without_raise(w: Window) needs { macos.system.Mac, macos.apps.Apps } fails { Error } {
+fn focus_element(w: Window) needs { macos.system.Mac } fails { Error } {
     let el = find_element(w)?
     defer macos.system.Mac.release(el)
-    let _ = macos.apps.Apps.activate(w.pid)
-    let _ = set_attribute(el, "AXMain", macos.system.symbol_value(macos.system.Mac.boolean_true_symbol()))
+    let app = macos.system.Mac.ax_app(w.pid)
+    if app == 0 { fail .Message("Cannot access application.") }
+    defer macos.system.Mac.release(app)
+    let _ = macos.system.Mac.ax_set_timeout(app, 0.25)
+    let _ = set_attribute(app, "AXFocusedWindow", el)
 }

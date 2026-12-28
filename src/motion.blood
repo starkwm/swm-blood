@@ -98,16 +98,19 @@ priv fn reduce_motion() -> bool needs { macos.system.Mac } {
     macos.system.Mac.send(workspace, macos.system.Mac.selector(c"accessibilityDisplayShouldReduceMotion")) != 0
 }
 
-fn Manager.follow_pointer(mut m: Manager) needs { std.sys.Stdio, macos.system.Mac, Native, macos.apps.Apps, macos.ax.Accessibility } {
+fn Manager.follow_pointer(mut m: Manager) needs { std.Unsafe, Focus, std.sys.Stdio, macos.system.Mac, Native, macos.apps.Apps, macos.ax.Accessibility } {
     if m.motion.follow == "off" { return }
     let p = cursor()
     if m.pointer == .Some(p) { return }
     m.pointer = .Some(p)
-    for w in m.windows {
-        if !w.visible || !contains_point(w.frame, p) { continue }
-        if w.id == m.focus { return }
-        let result = if m.motion.follow == "autoraise" { try focus_window(w) } else { try focus_without_raise(w) }
-        if result is .Err(e) { std.sys.Stdio.eprintln("swm: ${e.message()}") }
-        return
+    let .Some(hit) = hit_test(p) else { return }
+    if hit.id == m.focus { return }
+    let .Ok(w) = try m.window(hit.id) else { return }
+    if !w.visible || w.minimized { return }
+    if m.motion.follow == "autoraise" {
+        if (try focus_window(w)) is .Err(e) { std.sys.Stdio.eprintln("swm: ${e.message()}") }
+    } else {
+        let previous: u32 = if (try m.window(m.focus)) is .Ok(old) && old.pid == w.pid { old.id } else { 0 }
+        if !focus_hit(hit, previous) { std.sys.Stdio.eprintln("swm: Cannot focus window without raising.") }
     }
 }

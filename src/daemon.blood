@@ -12,6 +12,7 @@ struct Daemon {
     level: str = "info"
     model: Manager = Manager {}
     reload: Option<Reload> = .None
+    dragging: Set<u32> = Set.new()
     refused: Map<u32, macos.Rect> = Map.new()
 }
 
@@ -44,6 +45,7 @@ fn Daemon.transaction(mut d: Daemon, args: Vec<str>) fails { Error } {
 }
 
 fn Daemon.reflow(mut d: Daemon, insertion: u32) needs { std.sys.Stdio, Bridge, macos.system.Mac, skylight.spaces.Spaces } {
+    if !d.dragging.is_empty() { return }
     if !d.model.rules.is_empty() || !d.model.placed.is_empty() {
         d.model.classify()
         d.model.apply_placements()
@@ -67,13 +69,27 @@ fn Daemon.refresh(mut d: Daemon) needs {
     std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.ax.Accessibility, macos.apps.Apps, macos.windows.Windows, skylight.windows.Windows, skylight.spaces.Spaces,
 } fails { Error } {
     let previous = d.model.focus
+    let down = Native.pressed(0, 0) != 0
+    let before = Map.new<u32, macos.Rect>()
+    if down {
+        for w in d.model.windows { before.insert(w.id, w.frame) }
+    }
     d.model.scan()?
-    if Native.pressed(0, 0) != 0 {
-        d.model.animations.clear()
+    if !down { d.dragging.clear() }
+    else {
+        for w in d.model.windows {
+            if before.lookup(w.id) is .Some(old) && old != w.frame {
+                let _ = d.dragging.insert(w.id)
+                let _ = d.model.animations.remove(w.id)
+            }
+        }
+    }
+    if !d.dragging.is_empty() {
         d.model.classify()
         d.refused.clear()
         return
     }
+    d.model.learn(d.refused)
     d.reflow(previous)
 }
 
@@ -110,6 +126,11 @@ fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str ne
             return ""
         }
         "window" => {
+            if !d.dragging.is_empty() && (action == "move" || action == "grid" || action == "resize") {
+                let copy = rest.clone()
+                let target = d.model.select(take_option(mut copy, "--window")? ?? "")?
+                if d.dragging.contains(target.id) { fail .Message("Finish dragging before changing window geometry.") }
+            }
             if action == "move" && rest.contains("--space") {
                 let target = take_option(mut rest, "--space")? ?? ""
                 let selector = take_option(mut rest, "--window")? ?? ""

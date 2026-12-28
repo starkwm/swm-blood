@@ -1,0 +1,84 @@
+namespace swm
+
+const ZERO_SIZE: macos.Size = macos.Size { width: 0.0, height: 0.0 }
+
+fn Manager.learn(mut m: Manager, attempted: Map<u32, macos.Rect>) {
+    let next = Map.new<u32, macos.Size>()
+    for w in m.windows {
+        let size = m.minimum.get(w.id) ?? ZERO_SIZE
+        if attempted.lookup(w.id) is .Some(target) {
+            if !m.animations.contains(w.id) && w.visible && !w.fullscreen && !w.minimized {
+                if w.frame.width > target.width + 1.0 { size.width = std.num.max(size.width, w.frame.width) }
+                if w.frame.height > target.height + 1.0 { size.height = std.num.max(size.height, w.frame.height) }
+            }
+        }
+        if size != ZERO_SIZE { next.insert(w.id, size) }
+    }
+    m.minimum = move next
+}
+
+fn length(size: macos.Size, vertical: bool) -> f64 {
+    if vertical { size.width } else { size.height }
+}
+
+fn Layout.occupied(l: Layout, path: str) -> bool {
+    for leaf in l.leaves {
+        if !l.hidden.contains(leaf.id) && leaf.path.starts_with(path) { return true }
+    }
+    false
+}
+
+fn Layout.visible_parent(l: Layout, id: u32) -> Option<str> {
+    let .Some(path) = l.parent(id) else { return .None }
+    loop {
+        if l.occupied("${path}0") && l.occupied("${path}1") { return .Some(path) }
+        if path.is_empty() { return .None }
+        path = path[0..path.len() - 1].clone()
+    }
+}
+
+// Combine the children's minimum extents along the split axis, keeping the
+// larger perpendicular extent. Hidden subtrees take no space or gap.
+fn Layout.required(l: Layout, path: str, r: macos.Rect, gap: f64) -> macos.Size {
+    if l.minimum.is_empty() { return ZERO_SIZE }
+    let .Some(split) = l.branches.lookup(path) else {
+        for leaf in l.leaves {
+            if leaf.path == path { return l.minimum.get(leaf.id) ?? ZERO_SIZE }
+        }
+        return ZERO_SIZE
+    }
+    let a = "${path}0"
+    let b = "${path}1"
+    if !l.occupied(a) { return l.required(b, r, gap) }
+    if !l.occupied(b) { return l.required(a, r, gap) }
+    let vertical = split.vertical ?? (r.width >= r.height)
+    let x = l.required(a, partition(r, vertical, split.ratio, gap, !split.reversed, 0.0, 0.0), gap)
+    let y = l.required(b, partition(r, vertical, split.ratio, gap, split.reversed, 0.0, 0.0), gap)
+    if vertical {
+        macos.Size { width: x.width + y.width + gap, height: std.num.max(x.height, y.height) }
+    } else {
+        macos.Size { width: std.num.max(x.width, y.width), height: x.height + y.height + gap }
+    }
+}
+
+fn stack_lengths(total: f64, minima: Vec<f64>) -> Vec<f64> {
+    let n = minima.len().to_f64()
+    let lengths: Vec<f64> = []
+    let spare = 0.0
+    let deficit = 0.0
+    for i in 0..minima.len() {
+        let size = rounded(total * (i + 1).to_f64() / n) - rounded(total * i.to_f64() / n)
+        lengths.push(size)
+        spare += std.num.max(0.0, size - minima[i])
+        deficit += std.num.max(0.0, minima[i] - size)
+    }
+    if deficit == 0.0 || deficit > spare { return lengths }
+    for i in 0..lengths.len() {
+        let available = std.num.max(0.0, lengths[i] - minima[i])
+        let take = if spare > 0.0 { std.num.clamp(rounded(deficit * available / spare), std.num.max(0.0, deficit - (spare - available)), std.num.min(available, deficit)) } else { 0.0 }
+        lengths[i] = std.num.max(minima[i], lengths[i] - take)
+        spare -= available
+        deficit -= take
+    }
+    lengths
+}

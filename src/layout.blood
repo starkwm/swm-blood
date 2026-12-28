@@ -44,6 +44,8 @@ struct Split {
 // A path names a node in the split tree. Leaves retain insertion order for master and cycling.
 struct Leaf { id: u32, path: str }
 struct Layout {
+    hidden: Set<u32> = Set.new()
+    minimum: Map<u32, macos.Size> = Map.new()
     leaves: Vec<Leaf> = []
     branches: Map<str, Split> = Map.new()
 }
@@ -103,42 +105,57 @@ priv fn collapse(path: str, parent: str, depth: u64) -> str {
 
 fn Layout.frames(mut l: Layout, screen: macos.Rect, s: Settings) -> Map<u32, macos.Rect> {
     let result = Map.new<u32, macos.Rect>()
-    let n = l.leaves.len()
+    let visible: Vec<Leaf> = []
+    for leaf in l.leaves { if !l.hidden.contains(leaf.id) { visible.push(leaf.clone()) } }
+    let n = visible.len()
+    if n == 0 { return result }
     let bounds = s.inset(screen)
     let gap = s.gap.to_f64()
     if s.layout == "float" || !bounds.is_valid() { return result }
+    let master_vertical = s.placement == "left" || s.placement == "right"
+    let minima: Vec<f64> = []
+    let stack_min = 0.0
+    for i in 1..n {
+        let size = l.minimum.get(visible[i].id) ?? ZERO_SIZE
+        stack_min = std.num.max(stack_min, length(size, master_vertical))
+        minima.push(length(size, !master_vertical))
+    }
+    let total = if master_vertical { bounds.height } else { bounds.width }
+    let lengths = stack_lengths(total - gap * (n.to_f64() - 2.0), minima)
+    let offset = 0.0
     for i in 0..n {
-        let leaf = l.leaves[i]
+        let leaf = visible[i]
         let r = bounds
         if s.layout == "master" && n > 1 {
             let vertical = s.placement == "left" || s.placement == "right"
             let first = s.placement == "left" || s.placement == "top"
             let ratio = if first { s.master } else { 1.0 - s.master }
-            r = partition(r, vertical, ratio, gap, (i == 0) == first)
+            let main = length(l.minimum.get(visible[0].id) ?? ZERO_SIZE, vertical)
+            r = partition(r, vertical, ratio, gap, (i == 0) == first, if first { main } else { stack_min }, if first { stack_min } else { main })
             if i > 0 {
-                let length = if vertical { r.height } else { r.width }
-                let available = length - gap * (n - 2).to_f64()
-                let start = rounded(available * (i - 1).to_f64() / (n - 1).to_f64())
-                let end = rounded(available * i.to_f64() / (n - 1).to_f64())
-                let offset = start + gap * (i - 1).to_f64()
+                let size = lengths[i - 1]
                 if vertical {
                     r.y += offset
-                    r.height = end - start
+                    r.height = size
                 } else {
                     r.x += offset
-                    r.width = end - start
+                    r.width = size
                 }
+                offset += size + gap
             }
         } else if s.layout == "dwindle" {
             for j in 0..leaf.path.len() {
                 let path = leaf.path[0..j].clone()
+                if !l.occupied("${path}0") || !l.occupied("${path}1") { continue }
                 let split = (l.branches.get(path) ?? Split { ratio: 0.5 })
                 let vertical = split.vertical ?? (r.width >= r.height)
                 if s.preserve && split.vertical.is_none() {
                     split.vertical = .Some(vertical)
-                    l.branches.insert(path, split)
+                    l.branches.insert(path.clone(), split)
                 }
-                r = partition(r, vertical, split.ratio, gap, (leaf.path.byte(j) == '0') != split.reversed)
+                let a = length(l.required("${path}0", partition(r, vertical, split.ratio, gap, !split.reversed, 0.0, 0.0), gap), vertical)
+                let b = length(l.required("${path}1", partition(r, vertical, split.ratio, gap, split.reversed, 0.0, 0.0), gap), vertical)
+                r = partition(r, vertical, split.ratio, gap, (leaf.path.byte(j) == '0') != split.reversed, if split.reversed { b } else { a }, if split.reversed { a } else { b })
                 if !r.is_valid() { return Map.new() }
             }
         }
@@ -150,10 +167,11 @@ fn Layout.frames(mut l: Layout, screen: macos.Rect, s: Settings) -> Map<u32, mac
 
 priv fn rounded(n: f64) -> f64 { (n + 0.5).to_i64().to_f64() }
 
-priv fn partition(bounds: macos.Rect, vertical: bool, ratio: f64, gap: f64, first: bool) -> macos.Rect {
+priv fn partition(bounds: macos.Rect, vertical: bool, ratio: f64, gap: f64, first: bool, low: f64, high: f64) -> macos.Rect {
     let r = bounds
     let length = if vertical { r.width } else { r.height }
     let cut = rounded((length - gap) * ratio)
+    if low + high <= length - gap { cut = std.num.clamp(cut, low, length - gap - high) }
     let offset = if first { 0.0 } else { cut + gap }
     let size = if first { cut } else { length - offset }
     if vertical {

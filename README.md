@@ -65,7 +65,7 @@ See [commands](docs/commands.md) or run `./swm --help`.
 
 - Use the Blood binary for both the daemon and the client. The IPC formats differ.
 - Workspace, Accessibility and SkyLight events trigger scans. A periodic scan catches missed notifications. Windows awaiting Accessibility can appear as pending. Master and dwindle remember refused tile sizes. Windows can still overlap if their minimum sizes cannot fit.
-- Animations and focus changes use synchronous Accessibility calls. A slow application can delay other updates. Pointer focus uses a listen-only event tap with a polling fallback. Desktop focus uses private SkyLight calls.
+- Animation writes run in per-application batches on dispatch workers at up to 60 Hz. Scheduling uses display refresh rates and a timer. Discovery and focus still use synchronous Accessibility calls. Pointer focus uses a listen-only event tap with a polling fallback. Desktop focus uses private SkyLight calls.
 - Rule patterns use Blood's regex engine. Shell completion generation is unavailable.
 - Space operations use private Objective-C methods. The daemon checks signatures and waits for confirmation. After a timeout, query state before trying again.
 

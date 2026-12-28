@@ -79,3 +79,36 @@ test "startup runs a non-executable script with spaces in the path and rejects f
         }
     }
 }
+
+test "native frame workers finish invalid targets and discard superseded generations" {
+    provide { std.sys.Host, Native, macos.system.Mac } {
+        let m = fixture()
+        let w = m.window(42)?
+        w.pid = 0
+        let a = Animation { start: 2, duration: 1, curve: "linear", window: w, target: screen() }
+        m.animations.insert(42, a)
+        let job = FrameJob { pid: 0, id: 42, x: -1000.0, y: 20.0, width: 1000.0, height: 700.0, generation: 1 }
+        let .Some(batch) = Batch.start([job]) else { assert false; return }
+        m.workers.insert(0, batch)
+        m.reap(true)
+        assert m.animations.contains(42) && m.workers.is_empty()
+    }
+}
+
+test "reconciliation retains subscriptions and removes dead application descriptors" {
+    provide { macos.fake.Mac } {
+        let l = macos.loop.MainLoop.open()?
+        defer macos.loop.MainLoop.close(move l)
+        let watches = Vec.new_linear<Watch>()
+        defer stop_watches(move watches, l)
+        let app = macos.apps.App { pid: 27, name: "Editor" }
+        reconcile_watches(mut watches, l, [app.clone()])
+        macos.ax.ChangeControl.changed(27)
+        reconcile_watches(mut watches, l, [app.clone()])
+        let .Some(.Ready(fd)) = macos.loop.MainLoop.next(l, .None)? else { assert false; return }
+        assert changed(watches, fd)
+        reconcile_watches(mut watches, l, [])
+        macos.ax.ChangeControl.changed(27)
+        assert macos.loop.MainLoop.next(l, .None)? == .None
+    }
+}

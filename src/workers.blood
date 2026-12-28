@@ -1,0 +1,120 @@
+namespace swm
+
+// The main loop owns the group and buffer. Only the worker accesses the buffer
+// between dispatch and successful group_wait. One batch per application may run.
+@repr(C) @derive(Copy)
+struct FrameJob {
+    pid: i32
+    id: u32
+    x: f64
+    y: f64
+    width: f64
+    height: f64
+    actual_width: f64 = 0.0
+    actual_height: f64 = 0.0
+    generation: u64
+}
+
+@derive(Copy)
+struct Batch { group: u64, buffer: u64, count: u64 }
+
+@c_fn("swm_apply_frames")
+priv fn apply_frames(buffer: u64) needs { macos.system.Mac, Native } {
+    let pool = macos.system.Mac.pool_push()
+    defer macos.system.Mac.pool_pop(pool)
+    let count = macos.system.word(buffer, 0)
+    for i in 0..count {
+        let address = buffer + 8 + i * 64
+        let job = load_job(address)
+        let target = macos.Rect { x: job.x, y: job.y, width: job.width, height: job.height }
+        let w = Window { id: job.id, pid: job.pid, app: "", display: 0, frame: target }
+        let .Ok(el) = try find_element(w) else { continue }
+        defer macos.system.Mac.release(el)
+        let .Some(original) = read_frame(el) else { continue }
+        w.frame = original
+        if (try apply_frame(el, w, target)) is .Err(_) { continue }
+        let .Some(actual) = read_frame(el) else { continue }
+        job.actual_width = actual.width
+        job.actual_height = actual.height
+        let _ = Native.save_job(address, job, 64)
+    }
+}
+
+priv fn load_job(address: u64) -> FrameJob needs { Native } {
+    let job = FrameJob { pid: 0, id: 0, x: 0.0, y: 0.0, width: 0.0, height: 0.0, generation: 0 }
+    let _ = Native.read_job(mut job, address, 64)
+    job
+}
+
+fn Batch.start(jobs: Vec<FrameJob>) -> Option<Batch> needs { Native, macos.system.Mac } {
+    if jobs.is_empty() { return .None }
+    let buffer = macos.system.words(1 + jobs.len() * 8)
+    if buffer == 0 { return .None }
+    let group = Native.group()
+    if group == 0 { macos.system.Mac.free(buffer); return .None }
+    macos.system.set_word(buffer, 0, jobs.len())
+    for i in 0..jobs.len() { let _ = Native.save_job(buffer + 8 + i * 64, jobs[i], 64) }
+    Native.submit(group, Native.queue(0, 0), buffer, Native.worker())
+    .Some(Batch { group, buffer, count: jobs.len() })
+}
+
+fn Manager.finish_batch(mut m: Manager, pid: i32, wait: bool) needs { std.sys.Stdio, Native, macos.system.Mac } {
+    let .Some(batch) = m.workers.lookup(pid) else { return }
+    if Native.wait_group(batch.group, if wait { std.u64.MAX } else { 0 }) != 0 { return }
+    let _ = m.workers.remove(pid)
+    defer Native.release_group(batch.group)
+    defer macos.system.Mac.free(batch.buffer)
+    for i in 0..batch.count {
+        let job = load_job(batch.buffer + 8 + i * 64)
+        let .Some(a) = m.animations.lookup(job.id) else { continue }
+        if a.start != job.generation || a.window.pid != pid { continue }
+        let submitted = macos.Rect { x: job.x, y: job.y, width: job.width, height: job.height }
+        if submitted != a.target { continue }
+        let _ = m.animations.remove(job.id)
+        if job.actual_width == 0.0 || job.actual_height == 0.0 {
+            std.sys.Stdio.eprintln("swm: Could not confirm final frame for ${job.id}.")
+            continue
+        }
+        if job.actual_width > job.width + 1.0 || job.actual_height > job.height + 1.0 {
+            let min = m.minimum.get(job.id) ?? ZERO_SIZE
+            if job.actual_width > job.width + 1.0 { min.width = std.num.max(min.width, job.actual_width) }
+            if job.actual_height > job.height + 1.0 { min.height = std.num.max(min.height, job.actual_height) }
+            m.minimum.insert(job.id, min)
+        }
+    }
+}
+
+fn Manager.reap(mut m: Manager, wait: bool) needs { std.sys.Stdio, Native, macos.system.Mac } {
+    let pids: Vec<i32> = []
+    for pid in m.workers.keys_view() { pids.push(pid) }
+    for pid in pids { m.finish_batch(pid, wait) }
+}
+
+fn Manager.tick(mut m: Manager) needs { std.sys.Stdio, Native, macos.system.Mac } {
+    m.reap(false)
+    let now = macos.system.uptime_ns()
+    let finished: Vec<u32> = []
+    let batches = Map.new<i32, Vec<FrameJob>>()
+    let due = Map.new<u32, u64>()
+    for id in m.animations.keys_view() {
+        let .Some(a) = m.animations.get_view(id) else { continue }
+        let .Ok(w) = try m.window(id) else { finished.push(id); continue }
+        if a.tiled != w.reason.is_empty() || w.minimized || w.fullscreen || !w.visible || w.pid != a.window.pid || w.display != a.window.display {
+            finished.push(id)
+            continue
+        }
+        if m.workers.contains(w.pid) || (m.next_frame.get(w.display) ?? 0) > now { continue }
+        let interval = if (try m.display(w.display)) is .Ok(d) { d.interval } else { 16_666_667 }
+        due.insert(w.display, now + interval)
+        let r = if m.motion.duration == 0.0 { a.target } else { a.frame(now + interval) }
+        let jobs = batches.remove(w.pid) ?? []
+        jobs.push(FrameJob { pid: w.pid, id, x: r.x, y: r.y, width: r.width, height: r.height, generation: a.start })
+        batches.insert(w.pid, jobs)
+    }
+    for id in finished { let _ = m.animations.remove(id) }
+    for display in due.keys_view() { m.next_frame.insert(display, due.get(display) ?? now) }
+    for pid in batches.keys_view() {
+        let .Some(jobs) = batches.get_view(pid) else { continue }
+        if Batch.start(jobs) is .Some(batch) { m.workers.insert(pid, batch) }
+    }
+}

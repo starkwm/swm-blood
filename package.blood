@@ -5,6 +5,7 @@ Package {
     entry: "swm.main"
     ffi: Ffi {
         symbols: [
+            "dispatch_group_*", "dispatch_release", "dispatch_get_global_queue", "swm_apply_frames", "memcpy", "CGDisplayModeGetRefreshRate",
             "swm_pointer_moved", "@indirect", "dlsym", "dlopen", "dlclose",
             "CGEventSourceButtonState",
             "class_getInstanceMethod",

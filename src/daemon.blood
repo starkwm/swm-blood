@@ -46,13 +46,18 @@ fn Daemon.transaction(mut d: Daemon, args: Vec<str>) fails { Error } {
     d.reload = .None
 }
 
-fn Daemon.reflow(mut d: Daemon, insertion: u32) needs { std.sys.Stdio, Bridge, macos.system.Mac, skylight.spaces.Spaces } {
+fn Daemon.reflow(mut d: Daemon, insertion: u32) needs { std.sys.Stdio, Bridge, Native, macos.system.Mac } {
     if !d.dragging.is_empty() { return }
     if !d.model.rules.is_empty() || !d.model.placed.is_empty() {
         d.model.classify()
         d.model.apply_placements()
     }
     let frames = d.model.plan(insertion)
+    let cancel: Vec<u32> = []
+    for id in d.model.animations.keys_view() {
+        if d.model.animations.get_view(id) is .Some(a) && a.tiled && !frames.contains(id) { cancel.push(id) }
+    }
+    for id in cancel { let _ = d.model.animations.remove(id) }
     let attempted = Map.new<u32, macos.Rect>()
     for i in 0..d.model.windows.len() {
         let w = d.model.windows[i].clone()
@@ -149,6 +154,7 @@ fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str ne
                 let transfer = d.model.transfer_to(w, destination)?
                 d.check_available(transfer)?
                 let _ = d.model.animations.remove(w.id)
+                d.model.finish_batch(w.pid, true)
                 move_space(w, destination)?
                 d.submitted = .Some(transfer)
                 return ""
@@ -241,6 +247,7 @@ fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
     defer stop_watches(move watches, l)
     reconcile_watches(mut watches, l, macos.apps.Apps.running())
     let d = Daemon { level: level.clone() }
+    defer d.model.reap(true)
     d.refresh()?
     if level == "debug" || level == "info" { std.sys.Stdio.eprintln("swm: Listening on $path") }
     if !config.is_empty() { d.startup(socket, config, signals)? }
@@ -252,6 +259,7 @@ fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
     macos.loop.MainLoop.after(l, 1, fallback)
     loop {
         if (std.sys.Signals.try_recv(signals) ?? .None).is_some() { break }
+        if !d.model.workers.is_empty() { d.model.reap(false) }
         d.poll(socket, 0)?
         if d.model.motion.follow == "off" && monitor.attempted { monitor.stop() }
         if !d.model.animations.is_empty() || d.model.motion.follow != "off" {

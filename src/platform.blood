@@ -1,6 +1,16 @@
 namespace swm
 
-extern service Native {
+shareable extern service Native {
+    fn group() -> u64 = "dispatch_group_create"
+    fn queue(priority: i64, flags: u64) -> u64 = "dispatch_get_global_queue"
+    fn submit(group: u64, queue: u64, context: u64, work: std.ffi.CFn<fn(u64)>) = "dispatch_group_async_f"
+    fn wait_group(group: u64, timeout: u64) -> i64 = "dispatch_group_wait"
+    fn release_group(group: u64) = "dispatch_release"
+    fn read_job(mut job: FrameJob, source: u64, size: u64) -> u64 = "memcpy"
+    fn save_job(destination: u64, job: FrameJob, size: u64) -> u64 = "memcpy"
+    @c_symbol("swm_apply_frames")
+    fn worker() -> std.ffi.CFn<fn(u64)>
+    fn refresh_rate(mode: u64) -> f64 = "CGDisplayModeGetRefreshRate"
     @c_symbol("swm_pointer_moved")
     fn pointer_callback() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>
     fn uuid(display: u32) -> u64 = "CGDisplayCreateUUIDFromDisplayID"
@@ -54,7 +64,14 @@ priv fn displays() -> Vec<Display> needs { Native, macos.system.Mac } {
         let visible = Native.rect(screen, macos.system.Mac.selector(c"visibleFrame"))
         let usable = macos.Rect { x: visible.x, y: height - visible.y - visible.height, width: visible.width, height: visible.height }
         let frame = macos.Rect { x: full.x, y: full.y, width: full.width, height: full.height }
-        result.push(Display { id, uuid: display_uuid(id), frame, usable })
+        let mode = macos.system.Mac.display_copy_mode(id)
+        let interval: u64 = 16_666_667
+        if mode != 0 {
+            let hz = Native.refresh_rate(mode)
+            if hz >= 1.0 && hz < 60.0 { interval = (1000000000.0 / hz).to_u64() }
+            macos.system.Mac.display_mode_release(mode)
+        }
+        result.push(Display { id, uuid: display_uuid(id), frame, usable, interval })
     }
     result.sort_by { a, b =>
         if a.frame.x == b.frame.x { a.frame.y.cmp(b.frame.y) } else { a.frame.x.cmp(b.frame.x) }
@@ -146,7 +163,7 @@ priv fn window_id(element: u64) -> u32 needs { macos.system.Mac } {
     id
 }
 
-priv fn read_frame(element: u64) -> Option<macos.Rect> needs { macos.system.Mac } {
+fn read_frame(element: u64) -> Option<macos.Rect> needs { macos.system.Mac } {
     let p = attribute(element, "AXPosition")
     if p == 0 { return .None }
     defer macos.system.Mac.release(p)
@@ -257,7 +274,7 @@ fn Manager.scan(mut m: Manager) needs { Native, macos.system.Mac, macos.apps.App
     m.manual = move manual
 }
 
-priv fn find_element(w: Window) -> u64 needs { macos.system.Mac } fails { Error } {
+fn find_element(w: Window) -> u64 needs { macos.system.Mac } fails { Error } {
     let list = elements(w.pid)
     if list == 0 { fail .Message("Cannot read application windows.") }
     defer macos.system.Mac.release(list)
@@ -287,17 +304,27 @@ fn place(w: Window, r: macos.Rect) needs { macos.system.Mac } fails { Error } {
     if r == w.frame { return }
     let el = find_element(w)?
     defer macos.system.Mac.release(el)
-    // AXValueCreate takes a pointer to two doubles for either CGSize or CGPoint.
-    let size = macos.system.Mac.ax_value_create_point(2, macos.system.CPoint { x: r.width, y: r.height })
-    if size == 0 { fail .Message("Invalid size.") }
-    defer macos.system.Mac.release(size)
-    let resize = r.width != w.frame.width || r.height != w.frame.height
-    if resize { let _ = set_attribute(el, "AXSize", size) }
+    apply_frame(el, w, r)?
+}
+
+fn apply_frame(el: u64, w: Window, r: macos.Rect) needs { macos.system.Mac } fails { Error } {
+    let resize = r.size() != w.frame.size()
+    if resize && !set_size(el, r.size()) { fail .Message("Cannot resize window.") }
+    if r.origin() == w.frame.origin() { return }
     let p = macos.system.Mac.ax_value_create_point(1, macos.system.CPoint { x: r.x, y: r.y })
-    if p == 0 { fail .Message("Invalid position.") }
-    defer macos.system.Mac.release(p)
-    if !set_attribute(el, "AXPosition", p) { fail .Message("Cannot move window.") }
-    if resize && !set_attribute(el, "AXSize", size) { fail .Message("Cannot resize window.") }
+    if p != 0 {
+        defer macos.system.Mac.release(p)
+        if set_attribute(el, "AXPosition", p) { return }
+    }
+    if resize && !set_size(el, w.frame.size()) { fail .Message("Cannot move window or restore size.") }
+    fail .Message("Cannot move window.")
+}
+
+priv fn set_size(el: u64, size: macos.Size) -> bool needs { macos.system.Mac } {
+    let value = macos.system.Mac.ax_value_create_size(2, macos.system.CSize { width: size.width, height: size.height })
+    if value == 0 { return false }
+    defer macos.system.Mac.release(value)
+    set_attribute(el, "AXSize", value)
 }
 
 fn focus_element(w: Window) needs { macos.system.Mac } fails { Error } {

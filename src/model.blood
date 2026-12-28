@@ -5,6 +5,7 @@ struct Display {
     uuid: str
     frame: macos.Rect
     usable: macos.Rect
+    interval: u64 = 16_666_667
     current: u64 = 0
 }
 
@@ -42,6 +43,8 @@ fn Window.space(w: Window) -> u64 { w.spaces.get_cloned(0) ?? 0 }
 
 struct Manager {
     minimum: Map<u32, macos.Size> = Map.new()
+    workers: Map<i32, Batch> = Map.new()
+    next_frame: Map<u32, u64> = Map.new()
     motion: Motion = Motion {}
     animations: Map<u32, Animation> = Map.new()
     pointer: Option<macos.Point> = .None

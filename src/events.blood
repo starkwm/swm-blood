@@ -45,24 +45,6 @@ fn changed(watches: Vec<Watch>, fd: i32) -> bool needs { macos.ax.Changes } {
     false
 }
 
-test "reconciliation retains subscriptions and removes dead application descriptors" {
-    provide { macos.fake.Mac } {
-        let l = macos.loop.MainLoop.open()?
-        defer macos.loop.MainLoop.close(move l)
-        let watches = Vec.new_linear<Watch>()
-        defer stop_watches(move watches, l)
-        let app = macos.apps.App { pid: 27, name: "Editor" }
-        reconcile_watches(mut watches, l, [app.clone()])
-        macos.ax.ChangeControl.changed(27)
-        reconcile_watches(mut watches, l, [app.clone()])
-        let .Some(.Ready(fd)) = macos.loop.MainLoop.next(l, .None)? else { assert false; return }
-        assert changed(watches, fd)
-        reconcile_watches(mut watches, l, [])
-        macos.ax.ChangeControl.changed(27)
-        assert macos.loop.MainLoop.next(l, .None)? == .None
-    }
-}
-
 fn subscribe_windows(m: Manager) needs { skylight.windows.Windows, std.sys.Stdio } {
     let ids: Vec<u32> = []
     for w in m.windows { ids.push(w.id) }

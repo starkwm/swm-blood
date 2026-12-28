@@ -36,6 +36,7 @@ fn Motion.configure(mut motion: Motion, key: str, args: Vec<str>) -> str fails {
 }
 
 struct Animation {
+    tiled: bool = false
     start: u64
     duration: u64
     curve: str
@@ -63,9 +64,10 @@ fn Animation.frame(a: Animation, now: u64) -> macos.Rect {
     }
 }
 
-fn Manager.arrange(mut m: Manager, w: Window, target: macos.Rect) needs { macos.system.Mac } fails { Error } {
+fn Manager.arrange(mut m: Manager, w: Window, target: macos.Rect) needs { std.sys.Stdio, Native, macos.system.Mac } fails { Error } {
     if m.motion.duration == 0.0 || reduce_motion() {
         let _ = m.animations.remove(w.id)
+        m.finish_batch(w.pid, true)
         place(w, target)?
         return
     }
@@ -74,21 +76,8 @@ fn Manager.arrange(mut m: Manager, w: Window, target: macos.Rect) needs { macos.
     }
     m.animations.insert(w.id, Animation {
         start: macos.system.uptime_ns(), duration: (m.motion.duration * 1000000000.0).to_u64()
-        curve: m.motion.curve.clone(), window: w.clone(), target
+        curve: m.motion.curve.clone(), window: w.clone(), target, tiled: w.reason.is_empty()
     })
-}
-
-fn Manager.tick(mut m: Manager) needs { macos.system.Mac } {
-    let now = macos.system.uptime_ns()
-    let finished: Vec<u32> = []
-    for id in m.animations.keys_view() {
-        let .Some(a) = m.animations.get_view(id) else { continue }
-        let r = if m.motion.duration == 0.0 { a.target } else { a.frame(now) }
-        let .Ok(live) = try m.window(id) else { finished.push(id); continue }
-        if live.minimized || live.fullscreen || !live.visible || live.pid != a.window.pid ||
-            (try place(a.window, r)) is .Err(_) || r == a.target { finished.push(id) }
-    }
-    for id in finished { let _ = m.animations.remove(id) }
 }
 
 priv fn reduce_motion() -> bool needs { macos.system.Mac } {

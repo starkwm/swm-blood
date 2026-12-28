@@ -41,6 +41,7 @@ struct Window {
 fn Window.space(w: Window) -> u64 { w.spaces.get_cloned(0) ?? 0 }
 
 struct Manager {
+    minimum: Map<u32, macos.Size> = Map.new()
     motion: Motion = Motion {}
     animations: Map<u32, Animation> = Map.new()
     pointer: Option<macos.Point> = .None
@@ -148,10 +149,22 @@ fn Manager.plan(mut m: Manager, insertion: u32) -> Map<u32, macos.Rect> {
         for d in m.displays {
             if d.current != space.id { continue }
             let ids: Vec<u32> = []
-            for w in m.windows {
-                if w.space() == space.id && w.display == d.id && w.visible && w.reason.is_empty() { ids.push(w.id) }
-            }
             let layout = space.layouts.remove(d.id) ?? Layout {}
+            layout.hidden.clear()
+            layout.minimum.clear()
+            for w in m.windows {
+                if w.space() != space.id || w.display != d.id { continue }
+                if w.reason.is_empty() && w.visible { ids.push(w.id) }
+                else if w.minimized || !w.visible || !w.has_ax {
+                    for leaf in layout.leaves {
+                        if leaf.id == w.id {
+                            ids.push(w.id)
+                            let _ = layout.hidden.insert(w.id)
+                        }
+                    }
+                }
+                if m.minimum.lookup(w.id) is .Some(size) { layout.minimum.insert(w.id, size) }
+            }
             layout.sync(ids, insertion, space.settings.split)
             let targets = layout.frames(d.usable, space.settings)
             for id in ids {

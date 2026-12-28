@@ -155,9 +155,11 @@ fn Manager.geometry(m: Manager, w: Window, action: str, move args: Vec<str>) -> 
     r
 }
 
-fn focus_window(w: Window) needs { macos.apps.Apps, macos.ax.Accessibility } fails { Error } {
+fn focus_window(w: Window) needs { macos.system.Mac, macos.apps.Apps, macos.ax.Accessibility } fails { Error } {
     if w.minimized { fail .Message("Window is minimized.") }
-    let _ = macos.apps.Apps.activate(w.pid)
+    if !macos.apps.Apps.activate(w.pid) { fail .Message("Cannot activate application.") }
+    focus_element(w)?
+    if !macos.ax.Accessibility.make_main(w.pid, w.id) { fail .Message("Cannot make window main.") }
     if !macos.ax.Accessibility.raise_window(w.pid, w.id) { fail .Message("Cannot raise window.") }
 }
 
@@ -165,7 +167,7 @@ fn contains_point(r: macos.Rect, p: macos.Point) -> bool {
     p.x >= r.x && p.x < r.max_x() && p.y >= r.y && p.y < r.max_y()
 }
 
-fn Manager.focus_display(m: Manager, target: str) needs { Native, macos.system.Mac, macos.apps.Apps, macos.ax.Accessibility } fails { Error } {
+fn Manager.focus_display(m: Manager, target: str) needs { std.Unsafe, Focus, Native, macos.system.Mac, macos.apps.Apps, macos.ax.Accessibility } fails { Error } {
     let current = m.current_display()
     let d = if target == "mouse" {
         let p = cursor()
@@ -177,10 +179,13 @@ fn Manager.focus_display(m: Manager, target: str) needs { Native, macos.system.M
     for w in m.windows {
         if w.visible && !w.minimized && w.display == d.id { focus_window(w)?; return }
     }
-    warp(d.usable)?
+    warp(d.frame)?
+    let point = macos.Point { x: d.frame.x + d.frame.width / 2.0, y: d.frame.y + d.frame.height / 2.0 }
+    let .Some(hit) = hit_test(point) else { fail .Message("Cannot locate display desktop.") }
+    if !focus_hit(hit, 0) { fail .Message("Cannot focus display.") }
 }
 
-fn Manager.command(mut m: Manager, action: str, move args: Vec<str>) needs { Native, macos.system.Mac, macos.apps.Apps, macos.ax.Accessibility } fails { Error } {
+fn Manager.command(mut m: Manager, action: str, move args: Vec<str>) needs { std.Unsafe, Focus, Native, macos.system.Mac, macos.apps.Apps, macos.ax.Accessibility } fails { Error } {
     if action == "focus" || action == "warp" || action == "minimize" || action == "unminimize" {
         if args.len() > 1 || (args.is_empty() && (action == "focus" || action == "unminimize")) { fail invalid() }
         let target = args.get_cloned(0) ?? ""
@@ -190,9 +195,7 @@ fn Manager.command(mut m: Manager, action: str, move args: Vec<str>) needs { Nat
             let start = m.focus
             if action == "warp" {
                 let p = cursor()
-                for w in m.windows {
-                    if w.visible && contains_point(w.frame, p) { start = w.id; break }
-                }
+                if hit_test(p) is .Some(hit) && (try m.window(hit.id)) is .Ok(_) { start = hit.id }
             }
             m.neighbour(m.window(start)?, target, false)?
         }

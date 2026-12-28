@@ -80,28 +80,35 @@ test "window operations reject tiled moves and adjust the nearest persistent spl
 }
 
 test "daemon refuses an untrusted launch before opening the socket" {
-    provide { std.sys.Host, macos.fake.Mac, macos.system.Mac, Bridge, Native, ipc.fake.Bus, skylight.fake.WindowServer } {
-        macos.fake.Control.permit(false)
-        assert (try serve("/tmp/swm-test.sock", "", "info")) is .Err(.Message("Grant Accessibility permission to swm and restart."))
+    provide { std.Unsafe } {
+        provide { Focus, std.sys.Host, macos.fake.Mac, macos.system.Mac, Bridge, Native, ipc.fake.Bus, skylight.fake.WindowServer } {
+            macos.fake.Control.permit(false)
+            assert (try serve("/tmp/swm-test.sock", "", "info")) is .Err(.Message("Grant Accessibility permission to swm and restart."))
+        }
     }
 }
 
 test "CLI rejects unknown domains before connecting" {
-    provide { std.sys.Host, macos.Live, Bridge, Native, ipc.Live, skylight.Live } {
-        assert (try run(["unknown", "command"])) is .Err(_)
+    provide { std.Unsafe } {
+        provide { Focus, std.sys.Host, macos.Live, Bridge, Native, ipc.Live, skylight.Live } {
+            assert (try run(["unknown", "command"])) is .Err(_)
+        }
     }
 }
 
 test "optional read-only desktop snapshot" {
-    provide { std.sys.Host, macos.Live, Bridge, Native, skylight.Live } {
-        if std.sys.Env.var("SWM_LIVE") != .Some("1") { return }
-        let m = Manager {}
-        m.scan()?
-        assert !m.displays.is_empty()
-        assert !m.spaces.is_empty()
-        assert m.displays[0].usable.is_valid()
-        assert m.displays[0].current != 0
-        std.sys.Stdio.eprintln("Read ${m.displays.len()} displays, ${m.spaces.len()} spaces, ${m.windows.len()} windows.")
+    provide { std.Unsafe } {
+        provide { Focus, std.sys.Host, macos.Live, Bridge, Native, skylight.Live } {
+            if std.sys.Env.var("SWM_LIVE") != .Some("1") { return }
+            let m = Manager {}
+            m.scan()?
+            assert !m.displays.is_empty()
+            assert !m.spaces.is_empty()
+            assert m.displays[0].usable.is_valid()
+            assert m.displays[0].current != 0
+            let _ = hit_test(cursor())
+            std.sys.Stdio.eprintln("Read ${m.displays.len()} displays, ${m.spaces.len()} spaces, ${m.windows.len()} windows.")
+        }
     }
 }
 
@@ -191,4 +198,21 @@ test "refused tiles constrain master and nested dwindle splits without changing 
     assert g.get(3)?.height == 240.0 && g.get(1)?.width == 610.0
     l.minimum.clear()
     assert l.frames(screen(), Settings { layout: "dwindle" }).get(1)?.width == 500.0
+}
+
+test "Space moves fit cross-display windows and require exclusive destination membership" {
+    provide { skylight.fake.Spaces } {
+        let m = fixture()
+        m.displays[0].uuid = "A"
+        m.spaces[1].owner = "B"
+        let r = macos.Rect { x: 0.0, y: 0.0, width: 600.0, height: 500.0 }
+        m.displays.push(Display { id: 8, uuid: "B", frame: r, usable: r })
+        let t = m.transfer_to(m.window(42)?, 20)?
+        assert t.frame == .Some(r)
+        let target = skylight.types.SpaceId { value: 20 }
+        skylight.fake.Control.set_window_spaces(42, [target, skylight.types.SpaceId { value: 10 }])
+        assert !t.confirmed()
+        skylight.fake.Control.set_window_spaces(42, [target])
+        assert t.confirmed()
+    }
 }

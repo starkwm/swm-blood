@@ -9,6 +9,8 @@ struct Reload {
 }
 
 struct Daemon {
+    pending: Vec<Confirmation> = []
+    submitted: Option<Transfer> = .None
     level: str = "info"
     model: Manager = Manager {}
     reload: Option<Reload> = .None
@@ -93,7 +95,7 @@ fn Daemon.refresh(mut d: Daemon) needs {
     d.reflow(previous)
 }
 
-fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str needs {
+fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str needs { std.Unsafe, Focus,
     std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.ax.Accessibility, macos.apps.Apps, skylight.spaces.Spaces,
 } fails { Error } {
     let args = request.arguments
@@ -122,7 +124,13 @@ fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str ne
         "reload" => d.transaction(args)?
         "space" => {
             if action != "activate" || rest.len() != 1 { fail invalid() }
-            d.model.activate(number(rest[0])?)?
+            let index = number(rest[0])?
+            if index > d.model.spaces.len() { fail invalid() }
+            let s = d.model.spaces[index - 1]
+            let transfer = Transfer { target: s.id, owner: s.owner.clone() }
+            d.check_available(transfer)?
+            d.model.activate(index)?
+            d.submitted = .Some(transfer)
             return ""
         }
         "window" => {
@@ -136,7 +144,13 @@ fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str ne
                 let selector = take_option(mut rest, "--window")? ?? ""
                 if !rest.is_empty() { fail invalid() }
                 let w = d.model.select(selector)?
-                move_space(w, d.model.destination(w, target)?)?
+                let destination = d.model.destination(w, target)?
+                if destination == w.space() { return "" }
+                let transfer = d.model.transfer_to(w, destination)?
+                d.check_available(transfer)?
+                let _ = d.model.animations.remove(w.id)
+                move_space(w, destination)?
+                d.submitted = .Some(transfer)
                 return ""
             }
             d.model.command(action, rest)?
@@ -154,10 +168,11 @@ fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str ne
     ""
 }
 
-fn Daemon.poll(mut d: Daemon, socket: ipc.service.Socket, delay: u64) needs {
+fn Daemon.poll(mut d: Daemon, socket: ipc.service.Socket, delay: u64) needs { std.Unsafe, Focus,
     std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.ax.Accessibility, macos.apps.Apps, macos.windows.Windows,
     skylight.windows.Windows, skylight.spaces.Spaces, ipc.service.ControlSocket,
 } fails { Error } {
+    d.confirm(socket)
     let events = try { ipc.service.ControlSocket.poll(socket, .Some(delay))? } catch { e => fail .Message(e.message()) }
     for event in move events {
         match move event {
@@ -167,7 +182,10 @@ fn Daemon.poll(mut d: Daemon, socket: ipc.service.Socket, delay: u64) needs {
                     let output = d.dispatch(request)?
                     ipc.message.ControlResponse.with_value(.Str { value: output })
                 } catch { e => ipc.message.ControlResponse.failure(e.message()) }
-                ipc.service.ControlSocket.reply(socket, id, ipc.server.Reply { response })
+                if d.submitted is .Some(transfer) {
+                    d.pending.push(Confirmation { id, transfer: transfer.clone(), deadline: macos.system.uptime_ns() + 2_000_000_000 })
+                    d.submitted = .None
+                } else { ipc.service.ControlSocket.reply(socket, id, ipc.server.Reply { response }) }
             }
             .InvalidRequest { id, error } => ipc.service.ControlSocket.reply(socket, id, ipc.server.Reply { response: ipc.message.ControlResponse.failure(error) })
             _ => {}
@@ -175,7 +193,7 @@ fn Daemon.poll(mut d: Daemon, socket: ipc.service.Socket, delay: u64) needs {
     }
 }
 
-fn Daemon.startup(mut d: Daemon, socket: ipc.service.Socket, config: str, signals: std.sys.SignalWatcher) needs {
+fn Daemon.startup(mut d: Daemon, socket: ipc.service.Socket, config: str, signals: std.sys.SignalWatcher) needs { std.Unsafe, Focus,
     std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.ax.Accessibility, macos.apps.Apps, macos.windows.Windows,
     skylight.windows.Windows, skylight.spaces.Spaces, ipc.service.ControlSocket, std.sys.Process, std.sys.Env, std.sys.Signals,
 } fails { Error } {
@@ -195,7 +213,7 @@ fn Daemon.startup(mut d: Daemon, socket: ipc.service.Socket, config: str, signal
     let _ = std.sys.IoChild.close_exit(move child) ?? .Unknown
 }
 
-fn serve(path: str, config: str, level: str) needs {
+fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
     Bridge, Native, macos.system.Mac, macos.loop.MainLoop, macos.ax.Changes, macos.lifecycle.Lifecycle, skylight.events.Events, macos.ax.Accessibility, macos.apps.Apps, macos.windows.Windows,
     skylight.windows.Windows, skylight.spaces.Spaces, ipc.service.ControlSocket, std.sys.Process, std.sys.Env, std.sys.Signals, std.sys.Stdio,
 } fails { Error } {
@@ -227,19 +245,22 @@ fn serve(path: str, config: str, level: str) needs {
     if level == "debug" || level == "info" { std.sys.Stdio.eprintln("swm: Listening on $path") }
     if !config.is_empty() { d.startup(socket, config, signals)? }
     let fallback: u64 = if stream { 3_000_000_000 } else { 300_000_000 }
+    let monitor = PointerMonitor {}
+    defer monitor.stop()
     let queued = false
     if stream { subscribe_windows(d.model) }
     macos.loop.MainLoop.after(l, 1, fallback)
     loop {
         if (std.sys.Signals.try_recv(signals) ?? .None).is_some() { break }
         d.poll(socket, 0)?
+        if d.model.motion.follow == "off" && monitor.attempted { monitor.stop() }
         if !d.model.animations.is_empty() || d.model.motion.follow != "off" {
             if Native.pressed(0, 0) == 0 {
                 if !d.model.animations.is_empty() { d.model.tick() }
-                d.model.follow_pointer()
+                if d.model.motion.follow != "off" && monitor.changed() { d.model.follow_pointer() }
             }
         }
-        let delay: u64 = if !d.model.animations.is_empty() { 16_666_667 } else if d.model.motion.follow != "off" { 50_000_000 } else { 300_000_000 }
+        let delay: u64 = if !d.model.animations.is_empty() { 16_666_667 } else if !d.pending.is_empty() || d.model.motion.follow != "off" { 50_000_000 } else { 300_000_000 }
         let event = try { macos.loop.MainLoop.next(l, .Some(delay))? } catch { _ => fail .Message("Main loop failed.") }
         let dirty = match event {
             .Some(.App(_)) => true

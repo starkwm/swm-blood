@@ -29,17 +29,19 @@ fn Error.message(e: Error) -> str {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, macos.Live, Bridge, Native, ipc.Live, skylight.Live } {
-        let output = try { run(std.os.args())? } catch {
-            e => {
-                std.sys.Stdio.eprintln("swm: ${e.message()}")
-                return 1
+    provide { std.Unsafe } {
+        provide { Focus, std.sys.Host, macos.Live, Bridge, Native, ipc.Live, skylight.Live } {
+            let output = try { run(std.os.args())? } catch {
+                e => {
+                    std.sys.Stdio.eprintln("swm: ${e.message()}")
+                    return 1
+                }
             }
+            if !output.is_empty() {
+                if (try std.sys.Stdio.write_out("$output\n")) is .Err(_) { return 1 }
+            }
+            0
         }
-        if !output.is_empty() {
-            if (try std.sys.Stdio.write_out("$output\n")) is .Err(_) { return 1 }
-        }
-        0
     }
 }
 
@@ -57,7 +59,7 @@ fn send(path: str, cmd: str, args: Vec<str>) -> str needs { std.sys.Env, std.sys
     ""
 }
 
-fn run(args: Vec<str>) -> str needs {
+fn run(args: Vec<str>) -> str needs { std.Unsafe, Focus,
     Bridge, Native, macos.system.Mac, macos.loop.MainLoop, macos.ax.Changes, macos.lifecycle.Lifecycle, skylight.events.Events, macos.ax.Accessibility, macos.apps.Apps,
     macos.windows.Windows, skylight.windows.Windows, skylight.spaces.Spaces, ipc.service.ControlSocket,
     std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll,

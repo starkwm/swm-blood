@@ -5,6 +5,7 @@ Package {
     entry: "swm.main"
     ffi: Ffi {
         symbols: [
+            "swm_pointer_moved", "@indirect", "dlsym", "dlopen", "dlclose",
             "CGEventSourceButtonState",
             "class_getInstanceMethod",
             "method_getNumberOfArguments",

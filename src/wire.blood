@@ -1,0 +1,188 @@
+namespace swm
+
+// Swift Codable uses a single case key and numbered fields for unnamed arguments.
+fn field(key: str, value: std.json.Value) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push(key, value)
+    obj.finish()
+}
+
+fn pair(a: str, x: std.json.Value, b: str, y: std.json.Value) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push(a, x)
+    if !y.is_null() { obj.push(b, y) }
+    obj.finish()
+}
+
+fn tag(name: str) -> std.json.Value { field(name, std.json.object().finish()) }
+fn unary(name: str, x: std.json.Value) -> std.json.Value { field(name, field("_0", x)) }
+fn binary(name: str, x: std.json.Value, y: std.json.Value) -> std.json.Value { field(name, pair("_0", x, "_1", y)) }
+
+fn wire_change(v: str, decimal: bool) -> std.json.Value fails { Error } {
+    let n = if decimal {
+        let _ = ratio(v, 0.5)?
+        std.json.Value.from_f64(std.num.parse_f64(v) ?? 0.0)
+    } else { std.json.Value.from_i64(integer(v)?) }
+    unary(if signed(v) { "relative" } else { "absolute" }, n)
+}
+
+const SETTINGS: Vec<str> = ["animation-duration", "animation-easing", "focus-follows-mouse", "layout", "master-ratio", "master-placement", "split-ratio", "preserve-split", "gap", "padding"]
+const KEYS: Vec<str> = ["animationDuration", "animationEasing", "focusFollowsMouse", "layout", "masterRatio", "masterPlacement", "splitRatio", "preserveSplit", "gap", "padding"]
+const SIDES: Vec<str> = ["top", "bottom", "left", "right"]
+const GRID_KEYS: Vec<str> = ["columns", "rows", "x", "y", "width", "height"]
+const DIRECTIONS: Vec<str> = ["left", "right", "up", "down"]
+
+fn wire_config(action: str, move args: Vec<str>) -> std.json.Value fails { Error } {
+    let key = ""
+    for i in 0..KEYS.len() { if SETTINGS[i] == action { key = KEYS[i].clone() } }
+    if key.is_empty() { fail invalid() }
+    let scope = tag("global")
+    if take_option(mut args, "--space")? is .Some(s) {
+        if action == "animation-duration" || action == "animation-easing" || action == "focus-follows-mouse" { fail invalid() }
+        scope = if s == "current" { tag("currentSpace") } else { unary("space", num(number(s)?)) }
+    }
+    let v = args.get_cloned(0) ?? ""
+    if action != "padding" && args.len() > 1 { fail invalid() }
+    if action == "animation-duration" || action == "animation-easing" || action == "focus-follows-mouse" {
+        if args.is_empty() { return tag(key) }
+        let motion = Motion {}
+        let _ = motion.configure(action, args)?
+        if action == "animation-duration" {
+            let n = try { std.num.parse_f64(v)? } catch { _ => fail invalid() }
+            return unary(key, std.json.Value.from_f64(n))
+        }
+        return unary(key, string(v))
+    }
+    let value = std.json.Value.Null
+    if action == "padding" {
+        let items: Vec<std.json.Value> = []
+        let rest = args.clone()
+        let flags = Map.new<str, str>()
+        for side in SIDES {
+            if take_option(mut rest, "--$side")? is .Some(n) { flags.insert(side.clone(), n) }
+        }
+        if rest.len() > 1 { fail invalid() }
+        for side in SIDES {
+            let n = flags.get(side) ?? (rest.get_cloned(0) ?? "")
+            if !n.is_empty() { items.push(pair("side", string(side), "change", wire_change(n, false)?)) }
+        }
+        value = .List { items: items.items }
+    } else if !args.is_empty() {
+        let _ = parse_change(Settings {}, action, args)?
+        value = match action {
+            "layout" => string(v)
+            "preserve-split" => boolean(v == "on")
+            "master-placement" => unary(if v == "prev" || v == "next" { "cycle" } else { "set" }, string(v))
+            _ => wire_change(v, action != "gap")?
+        }
+    }
+    field(key, pair("scope", scope, "_1", value))
+}
+
+fn cyclic(v: str) -> std.json.Value fails { Error } {
+    if v == "prev" { return tag("previous") }
+    if v == "next" { return tag("next") }
+    unary("index", num(number(v)?))
+}
+
+fn selection(v: str) -> std.json.Value fails { Error } {
+    if v == "" { return tag("focused") }
+    if v == "recent" { return tag("recent") }
+    let id = number(v)?
+    if id > 4294967295 { fail invalid() }
+    unary("id", num(id))
+}
+
+fn wire_window(action: str, move args: Vec<str>) -> std.json.Value fails { Error } {
+    let selector = take_option(mut args, "--window")? ?? ""
+    let selected = selection(selector)?
+    let v = args.get_cloned(0) ?? ""
+    if action == "focus" || action == "warp" || action == "minimize" || action == "unminimize" {
+        if args.len() > 1 { fail invalid() }
+        if action == "focus" && v == "master" { return unary("focusMaster", selected) }
+        if !selector.is_empty() { fail invalid() }
+        if action == "focus" && (v == "next" || v == "prev") { return unary("focusCycle", string(v)) }
+        if (action == "focus" || action == "unminimize") && v == "" { fail invalid() }
+        if action == "minimize" || action == "unminimize" { return unary(action, selection(v)?) }
+        return unary(action, if DIRECTIONS.contains(v) { unary("direction", string(v)) } else { unary("selected", selection(v)?) })
+    }
+    if action == "toggle-split" || action == "swap-split" {
+        if !args.is_empty() { fail invalid() }
+        return unary(if action == "toggle-split" { "toggleSplit" } else { "swapSplit" }, selected)
+    }
+    if action == "grid" {
+        if args.len() != 6 { fail invalid() }
+        let values: Vec<i64> = []
+        for arg in args { values.push(integer(arg)?) }
+        let obj = std.json.object()
+        for i in 0..2 {
+            if values[i] < 1 { fail invalid() }
+            values[i+2] = std.num.clamp(values[i+2], 0, values[i]-1)
+            values[i+4] = std.num.clamp(values[i+4], 1, values[i]-values[i+2])
+        }
+        for i in 0..6 { obj.push(GRID_KEYS[i], std.json.Value.from_i64(values[i])) }
+        return binary("grid", selected, obj.finish())
+    }
+    if action == "move" || action == "resize" {
+        if action == "move" && args.len() == 2 && (v == "--space" || v == "--display") {
+            return binary(if v == "--space" { "space" } else { "display" }, selected, cyclic(args[1])?)
+        }
+        let parts: Vec<str> = []
+        for arg in args { if arg != "--absolute" { parts.push(arg.clone()) } }
+        if parts.len() != 2 || args.len() > 3 { fail invalid() }
+        let xy = pair("first", std.json.Value.from_i64(integer(parts[0])?), "second", std.json.Value.from_i64(integer(parts[1])?))
+        return binary(action, selected, unary(if args.len() == 3 { "absolute" } else { "relative" }, xy))
+    }
+    if args.len() != 1 { fail invalid() }
+    if action == "swap" {
+        if v == "master" { return unary("swapWithMaster", selected) }
+        if selector == "" && (v == "next" || v == "prev") { return unary("swapCycle", string(v)) }
+        if DIRECTIONS.contains(v) { return binary("swap", selected, string(v)) }
+    }
+    if action == "float" {
+        let mode = match v { "on" => "float", "off" => "tile", "toggle" => "toggle", _ => fail invalid() }
+        return binary("layout", selected, string(mode))
+    }
+    if action == "split-ratio" { return binary("splitRatio", selected, wire_change(v, true)?) }
+    fail invalid()
+}
+
+fn wire_command(cmd: str, args: Vec<str>) -> std.json.Value fails { Error } {
+    if args.is_empty() { fail invalid() }
+    let action = args[0]
+    let rest = args.slice(1, args.len())
+    let v = args.get_cloned(1) ?? ""
+    if cmd == "query" {
+        let kinds: Vec<str> = ["display", "space", "window"]
+        if kinds.contains(action) && rest.len() <= 1 {
+            return binary("query", string("${action}s"), if rest.is_empty() { tag(action) } else { unary(action, num(number(v)?)) })
+        }
+        if action != "windows" && action != "spaces" && action != "displays" { fail invalid() }
+        if rest.is_empty() { return binary("query", string(action), tag("none")) }
+        if rest.len() != 2 || !v.starts_with("--") || !kinds.contains(v[2..v.len()]) { fail invalid() }
+        return binary("query", string(action), unary(v[2..v.len()], num(number(rest[1])?)))
+    }
+    if cmd == "config" { return unary("config", wire_config(action, rest)?) }
+    if cmd == "window" { return unary("window", wire_window(action, rest)?) }
+    if cmd == "rule" {
+        if action == "add" && !rest.is_empty() {
+            let items: Vec<std.json.Value> = []
+            for arg in rest { items.push(string(arg)) }
+            return unary("rule", unary(action, .List { items: items.items }))
+        }
+        if action == "remove" && rest.len() == 1 { return unary("rule", unary(action, string(v))) }
+        if (action == "list" || action == "clear") && rest.is_empty() { return unary("rule", tag(action)) }
+    }
+    if rest.len() != 1 { fail invalid() }
+    if cmd == "reload" {
+        let body = if action == "begin" { field("processID", num(number(v)?)) } else { field("token", string(v)) }
+        return unary("reload", field(action, body))
+    }
+    if cmd == "space" && action == "activate" { return field("spaceActivate", field("index", num(number(v)?))) }
+    if cmd == "display" && action == "focus" {
+        if v == "first" || v == "last" || v == "recent" || v == "mouse" { return unary("displayFocus", tag(v)) }
+        if DIRECTIONS.contains(v) { return unary("displayFocus", unary("direction", string(v))) }
+        return unary("displayFocus", unary("cyclic", cyclic(v)?))
+    }
+    fail invalid()
+}

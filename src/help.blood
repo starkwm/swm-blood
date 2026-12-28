@@ -1,0 +1,51 @@
+namespace swm
+
+const DOMAINS: Vec<str> = ["start", "reload", "window", "display", "space", "config", "rule", "query"]
+
+fn choices(domain: str) -> str {
+    match domain {
+        "window" => "focus warp minimize unminimize move resize grid float swap split-ratio toggle-split swap-split"
+        "display" => "focus"
+        "space" => "activate"
+        "config" => std.text.join(SETTINGS, " ")
+        "query" => "display displays space spaces window windows"
+        "rule" => "add list clear remove"
+        "start" => "--config --log-level"
+        "reload" => "--config"
+        _ => std.text.join(DOMAINS, " ")
+    }
+}
+
+fn completion(shell: str) -> str fails { Error } {
+    let all = choices("")
+    let lines: Vec<str> = []
+    if shell == "fish" {
+        lines.push("complete -c swm -f -n '__fish_use_subcommand' -a '$all'")
+        for domain in DOMAINS {
+            lines.push("complete -c swm -f -n '__fish_seen_subcommand_from $domain' -a '${choices(domain)}'")
+        }
+    } else if shell == "bash" || shell == "zsh" {
+        let bash = shell == "bash"
+        if !bash { lines.push("#compdef swm") }
+        lines.push("_swm() {")
+        lines.push("  local opts='$all'")
+        lines.push(if bash { r#"  case "${COMP_WORDS[1]}" in"# } else { r#"  case "${words[2]}" in"# })
+        for domain in DOMAINS { lines.push("    $domain) opts='${choices(domain)}' ;;") }
+        lines.push("  esac")
+        lines.push(if bash { r#"  COMPREPLY=( $(compgen -W "$opts" -- "${COMP_WORDS[COMP_CWORD]}") )"# } else { r#"  compadd -- ${=opts}"# })
+        lines.push("}")
+        lines.push(if bash { "complete -F _swm swm" } else { "compdef _swm swm" })
+    } else { fail .Message("Expected bash, fish or zsh.") }
+    std.text.join(lines, "\n")
+}
+
+fn usage(args: Vec<str>) -> str {
+    let domain = args.get_cloned(if args.get_cloned(0) == .Some("help") { 1 } else { 0 }) ?? ""
+    if !DOMAINS.contains(domain) { return USAGE.clone() }
+    let lines: Vec<str> = []
+    for line in USAGE.split("\n") {
+        if line.starts_with("swm $domain ") || (domain == "rule" && line.starts_with("    manage")) || (domain == "start" && line.starts_with("swm [start]")) ||
+            (domain == "config" && line.starts_with("    ")) { lines.push(line.clone()) }
+    }
+    std.text.join(lines, "\n")
+}

@@ -9,9 +9,9 @@ priv fn frame_json(r: macos.Rect) -> std.json.Value {
     obj.finish()
 }
 
-priv fn num(n: u64) -> std.json.Value { std.json.Value.from_u64(n) }
-priv fn string(s: str) -> std.json.Value { .Str { value: s.clone() } }
-priv fn boolean(b: bool) -> std.json.Value { .Bool { value: b } }
+fn num(n: u64) -> std.json.Value { std.json.Value.from_u64(n) }
+fn string(s: str) -> std.json.Value { .Str { value: s.clone() } }
+fn boolean(b: bool) -> std.json.Value { .Bool { value: b } }
 
 fn belongs(s: Space, d: Display) -> bool { s.owner == "Main" || s.owner == d.uuid }
 
@@ -158,7 +158,7 @@ fn Manager.query(m: Manager, kind: str, args: Vec<str>) -> str fails { Error } {
         _ => {
             for w in m.windows {
                 if selector.is_empty() || w.id == window || (selector == "--display" && display != 0 && w.display == display)
-                    || (selector == "--space" && w.spaces.contains(space)) { rows.push(m.window_json(w)) }
+                    || (selector == "--space" && w.space() == space && space != 0) { rows.push(m.window_json(w)) }
             }
         }
     }

@@ -2,6 +2,8 @@ namespace swm
 
 // Check Objective-C signatures before calling private SkyLight operations.
 extern service Bridge {
+    fn compile(cls: u64, selector: u64, pattern: u64, options: u64, error: u64) -> u64 = "objc_msgSend"
+    fn matches(regex: u64, selector: u64, text: u64, options: u64, move range: TextRange) -> u64 = "objc_msgSend"
     fn method(cls: u64, sel: u64) -> u64 = "class_getInstanceMethod"
     fn count(method: u64) -> u32 = "method_getNumberOfArguments"
     fn result(method: u64) -> u64 = "method_copyReturnType"
@@ -107,6 +109,7 @@ struct Transfer {
 }
 
 struct Confirmation {
+    wire_id: str
     id: ipc.server.RequestId
     transfer: Transfer
     deadline: u64
@@ -162,7 +165,7 @@ fn Daemon.confirm(mut d: Daemon, socket: ipc.service.Socket) needs { macos.syste
                 response = ipc.message.ControlResponse.failure("Space changed but display placement failed.")
             }
         }
-        ipc.service.ControlSocket.reply(socket, item.id, ipc.server.Reply { response })
+        ipc.service.ControlSocket.reply(socket, item.id, wire_reply(item.wire_id, response))
     }
     d.pending = move remaining
 }

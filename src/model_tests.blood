@@ -34,49 +34,61 @@ fn fixture() -> Manager {
 }
 
 test "rules, manual overrides and scoped settings affect layout eligibility" {
-    let m = fixture()
-    let _ = m.configure("layout", ["monocle", "--space", "current"])?
-    let _ = m.configure("gap", ["+4"])?
-    assert m.configure("layout", ["--space", "2"])? == "float"
-    assert m.configure("gap", ["--space", "1"])? == "4"
-    let _ = m.rule("add", ["label=find", "app=ind", "manage=off"])?
-    assert m.plan(0).is_empty()
-    assert m.windows[0].reason == "rule"
-    m.manual.insert(42, false)
-    assert m.plan(0).contains(42)
-    let _ = m.rule("remove", ["find"])?
-    assert m.rule("list", [])? == "[]"
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            let m = fixture()
+            let _ = m.configure("layout", ["monocle", "--space", "current"])?
+            let _ = m.configure("gap", ["+4"])?
+            assert m.configure("layout", ["--space", "2"])? == "float"
+            assert m.configure("gap", ["--space", "1"])? == "4"
+            let _ = m.rule("add", ["label=find", "app=ind", "manage=off"])?
+            assert m.plan(0).is_empty()
+            assert m.windows[0].reason == "rule"
+            m.manual.insert(42, false)
+            assert m.plan(0).contains(42)
+            let _ = m.rule("remove", ["find"])?
+            assert m.rule("list", [])? == "[]"
+        }
+    }
 }
 
 test "query selectors distinguish indexes from display IDs and preserve missing result shapes" {
-    let m = fixture()
-    let _ = m.plan(0)
-    assert m.query("windows", ["--display", "7"])? == "[]"
-    assert m.query("window", ["99"])? == "null"
-    assert m.query("window", [])? == m.query("windows", ["--window", "42"])?
-    assert m.query("spaces", ["--window", "42"])? == m.query("space", ["1"])?
-    assert m.query("displays", ["--space", "2"])?.contains("\"id\":7")
-    assert m.query("windows", ["--display", "1"])?.contains("\"tiling-reason\":\"float-layout\"")
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            let m = fixture()
+            let _ = m.plan(0)
+            assert m.query("windows", ["--display", "7"])? == "[]"
+            assert m.query("window", ["99"])? == "null"
+            assert m.query("window", [])? == m.query("windows", ["--window", "42"])?
+            assert m.query("spaces", ["--window", "42"])? == m.query("space", ["1"])?
+            assert m.query("displays", ["--space", "2"])?.contains("\"id\":7")
+            assert m.query("windows", ["--display", "1"])?.contains("\"tiling-reason\":\"float-layout\"")
+        }
+    }
 }
 
 test "window operations reject tiled moves and adjust the nearest persistent split" {
-    let m = fixture()
-    let w = m.windows[0].clone()
-    w.id = 43
-    m.windows.push(w)
-    let _ = m.configure("layout", ["dwindle"])?
-    let _ = m.configure("preserve-split", ["on"])?
-    let _ = m.plan(42)
-    let a = m.window(42)?
-    assert (try m.geometry(a, "move", ["1","2"])) is .Err(_)
-    m.edit_layout(a, "toggle-split", [])?
-    m.edit_layout(a, "split-ratio", ["0.6"])?
-    m.edit_layout(a, "swap-split", [])?
-    let f = m.plan(42)
-    assert (f.get(43) ?? screen()).height == 420.0
-    assert (f.get(42) ?? screen()).y == 440.0
-    let _ = m.configure("split-ratio", ["0.5"])?
-    assert (m.plan(42).get(43) ?? screen()).height == 350.0
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            let m = fixture()
+            let w = m.windows[0].clone()
+            w.id = 43
+            m.windows.push(w)
+            let _ = m.configure("layout", ["dwindle"])?
+            let _ = m.configure("preserve-split", ["on"])?
+            let _ = m.plan(42)
+            let a = m.window(42)?
+            assert (try m.geometry(a, "move", ["1","2"])) is .Err(_)
+            m.edit_layout(a, "toggle-split", [])?
+            m.edit_layout(a, "split-ratio", ["0.6"])?
+            m.edit_layout(a, "swap-split", [])?
+            let f = m.plan(42)
+            assert (f.get(43) ?? screen()).height == 420.0
+            assert (f.get(42) ?? screen()).y == 440.0
+            let _ = m.configure("split-ratio", ["0.5"])?
+            assert (m.plan(42).get(43) ?? screen()).height == 350.0
+        }
+    }
 }
 
 test "daemon refuses an untrusted launch before opening the socket" {
@@ -128,15 +140,19 @@ test "master bottom partitions uneven widths and leaves oversized gaps unapplied
 }
 
 test "grid clamps spans inside padded negative-origin displays and rejects invalid sizes" {
-    let m = fixture()
-    let _ = m.configure("padding", ["10"])?
-    let _ = m.configure("gap", ["4"])?
-    let _ = m.plan(0)
-    let w = m.window(42)?
-    assert m.geometry(w, "grid", ["2","2","3","-2","4","2"])? ==
-        macos.Rect { x: -498.0, y: 30.0, width: 488.0, height: 680.0 }
-    assert (try m.geometry(w, "resize", ["-1000", "1"])) is .Err(_)
-    assert m.geometry(w, "move", ["-20", "10"])?.x == -1020.0
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            let m = fixture()
+            let _ = m.configure("padding", ["10"])?
+            let _ = m.configure("gap", ["4"])?
+            let _ = m.plan(0)
+            let w = m.window(42)?
+            assert m.geometry(w, "grid", ["2","2","3","-2","4","2"])? ==
+                macos.Rect { x: -498.0, y: 30.0, width: 488.0, height: 680.0 }
+            assert (try m.geometry(w, "resize", ["-1000", "1"])) is .Err(_)
+            assert m.geometry(w, "move", ["-20", "10"])?.x == -1020.0
+        }
+    }
 }
 
 test "directional focus prefers an aligned window and Space cycles skip fullscreen" {
@@ -152,16 +168,20 @@ test "directional focus prefers an aligned window and Space cycles skip fullscre
 }
 
 test "placement rules merge independent actions and reject conflicting destinations" {
-    let m = fixture()
-    let _ = m.rule("add", ["display=2", "manage=off", "grid=2:1:1:0:1:1"])?
-    let _ = m.rule("add", ["app!=^Terminal$", "space=1"])?
-    let w = m.window(42)?
-    let p = placement(m.rules, w)
-    assert p.space == "1" && p.display == "" && p.grid_spec == "2:1:1:0:1:1"
-    assert management(m.rules, w) == .Some(false)
-    assert (try m.rule("add", ["display=1", "space=2"])) is .Err(_)
-    assert (try m.rule("add", ["app=[", "manage=on"])) is .Err(_)
-    assert m.rules.len() == 2
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            let m = fixture()
+            let _ = m.rule("add", ["display=2", "manage=off", "grid=2:1:1:0:1:1"])?
+            let _ = m.rule("add", ["app!=^Terminal$", "space=1"])?
+            let w = m.window(42)?
+            let p = placement(m.rules, w)
+            assert p.space == "1" && p.display == "" && p.grid_spec == "2:1:1:0:1:1"
+            assert management(m.rules, w) == .Some(false)
+            assert (try m.rule("add", ["display=1", "space=2"])) is .Err(_)
+            assert (try m.rule("add", ["app=[", "manage=on"])) is .Err(_)
+            assert m.rules.len() == 2
+        }
+    }
 }
 
 test "animation uses the chosen curve and ends at the exact target" {

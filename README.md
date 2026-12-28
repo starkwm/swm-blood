@@ -78,6 +78,8 @@ make test
 make build
 ```
 
+Run `make parity` to compare a sibling Swift checkout with this build. See the [verification guide](docs/verification.md) for the checks and manual desktop scenarios.
+
 Tests use synthetic desktop state and temporary sockets. To include a read-only snapshot of the logged-in desktop, run `env SWM_LIVE=1 blood test -k 'desktop snapshot'`. This does not grant Accessibility or move windows.
 
 ## License

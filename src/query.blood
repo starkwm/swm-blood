@@ -25,7 +25,7 @@ priv fn Manager.display_json(m: Manager, i: u64) -> std.json.Value {
     obj.push("id", num(d.id.to_u64()))
     obj.push("uuid", string(d.uuid))
     obj.push("index", num(i + 1))
-    obj.push("frame", frame_json(d.frame))
+    obj.push("frame", frame_json(d.appkit_frame ?? d.frame))
     obj.push("spaces", .List { items: indices.items })
     obj.push("has-focus", boolean(d.current != 0 && d.current == m.active))
     obj.finish()

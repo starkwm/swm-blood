@@ -1,6 +1,6 @@
 namespace swm
 
-test "real control socket serves config commands and isolates a failed request" {
+test "Swift parity over a real control socket isolates a failed request" {
     provide { std.Unsafe } {
         provide { Focus, std.sys.Host, ipc.Live, macos.fake.Mac, macos.system.Mac, Native, Bridge, skylight.fake.WindowServer } {
             let dir = "/tmp/swm-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
@@ -25,6 +25,30 @@ test "real control socket serves config commands and isolates a failed request" 
                 assert member(response, "id") == string("request-$i")
                 assert member(response, "ok") == boolean(i != 1)
                 if i == 2 { assert member(response, "message") == string("8") }
+            }
+        }
+
+        // make parity supplies an isolated Swift build and two reload scripts.
+        provide { std.sys.Host, macos.Live, Native, skylight.Live } {
+            let .Some(dir) = std.sys.Env.var("SWM_PARITY_DIR") else { return }
+            let m = Manager {}
+            m.scan()?
+            std.sys.write_text("$dir/displays.json", m.query("displays", [])?)?
+            std.sys.write_text("$dir/spaces.json", m.query("spaces", [])?)?
+        }
+        provide { Focus, std.sys.Host, ipc.Live, macos.fake.Mac, macos.system.Mac, Native, Bridge, skylight.fake.WindowServer } {
+            provide { std.sys.Signals.Test } {
+                let .Some(dir) = std.sys.Env.var("SWM_PARITY_DIR") else { return }
+                let socket = ipc.service.ControlSocket.open(ipc.server.Config { path: "$dir/control.sock", service_name: "swm", json_payloads: true })?
+                defer ipc.service.ControlSocket.close(move socket)
+                let signals = std.sys.Signals.open([.Int, .Term])?
+                defer close_signals(move signals)
+                let d = Daemon {}
+                d.startup(socket, "$dir/clients", signals)?
+                assert d.reload.is_none()
+                assert d.model.defaults.gap == 12
+                assert d.model.rules.len() == 1
+                assert d.model.rules[0].properties.lookup("label") == .Some("committed")
             }
         }
     }

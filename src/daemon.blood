@@ -106,7 +106,7 @@ fn Daemon.refresh(mut d: Daemon) needs {
 }
 
 fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str needs { std.Unsafe, Focus,
-    std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.ax.Accessibility, macos.apps.Apps, skylight.spaces.Spaces,
+    std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.apps.Apps, skylight.spaces.Spaces,
 } fails { Error } {
     let args = request.arguments
     if args.is_empty() { fail invalid() }
@@ -267,7 +267,7 @@ fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
     defer monitor.stop()
     let queued = false
     if stream { subscribe_windows(d.model) }
-    macos.loop.MainLoop.after(l, 1, fallback)
+    macos.loop.MainLoop.after(l, 1, if d.model.scanning { 100_000_000 } else { fallback })
     loop {
         if (std.sys.Signals.try_recv(signals) ?? .None).is_some() { break }
         if !d.model.workers.is_empty() { d.model.reap(false) }
@@ -307,7 +307,7 @@ fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
             if (try d.refresh()) is .Err(e) { std.sys.Stdio.eprintln("swm: ${e.message()}") }
             if stream { subscribe_windows(d.model) }
             let retry = Native.pressed(0, 0) != 0
-            macos.loop.MainLoop.after(l, 1, if retry { 100_000_000 } else { fallback })
+            macos.loop.MainLoop.after(l, 1, if retry || d.model.scanning { 100_000_000 } else { fallback })
         }
     }
 }

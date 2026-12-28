@@ -1,0 +1,61 @@
+namespace swm
+
+priv fn ids(values: Vec<u32>) -> Set<u32> {
+    let result = Set.new<u32>()
+    for id in values { let _ = result.insert(id) }
+    result
+}
+
+test "a full pass gives up only on windows that were present from its start" {
+    let s = RemoteScan {}
+    assert s.take(ids([1])) == 0
+    s.finish(ids([1]))
+    // Window 2 opens partway through, so it still needs the early tokens.
+    let missing = ids([1, 2])
+    for token in 1..=LAST_TOKEN { assert s.take(missing) == token }
+    s.finish(missing)
+    let left = s.candidates(missing)
+    assert left.contains(2) && !left.contains(1)
+    assert s.take(left) == 0
+    // A closed window's ID may be reused, so forget it once it disappears.
+    s.retain(ids([2]))
+    assert s.candidates(ids([1])).contains(1)
+}
+
+test "resolving every window restarts the next pass from the first token" {
+    let s = RemoteScan {}
+    for _ in 0..5 { let _ = s.take(ids([1])) }
+    s.finish(ids([]))
+    assert s.take(ids([2])) == 0
+}
+
+test "scan candidates exclude child, overlay and utility windows" {
+    let row = skylight.windows.Window { id: 1, owner: skylight.windows.Owner { connection: 1, pid: 2 }, frame: screen(), tags: 1, attributes: 2 }
+    assert is_candidate(row)
+    let child = row.clone()
+    child.parent = 9
+    assert !is_candidate(child)
+    let overlay = row.clone()
+    overlay.level = 25
+    assert !is_candidate(overlay)
+    let utility = row.clone()
+    utility.tags = 0
+    assert !is_candidate(utility)
+    let minimized = row.clone()
+    minimized.attributes = 0
+    assert !is_candidate(minimized)
+    minimized.tags = 0x1000_0000_0000_0001
+    assert is_candidate(minimized)
+}
+
+test "remote tokens identify their process to Accessibility" {
+    provide { std.sys.Host, macos.system.Mac, Native } {
+        let bytes = token_bytes(0x01020304, 0x1122)
+        assert bytes.view_of() == [4, 3, 2, 1, 0, 0, 0, 0, 0x6f, 0x63, 0x6f, 0x63, 0x22, 0x11, 0, 0, 0, 0, 0, 0]
+        let el = remote_element(std.sys.Process.pid().to_i32(), 1)
+        assert el != 0
+        defer macos.system.Mac.release(el)
+        assert macos.system.Mac.type_id(el) == macos.system.Mac.ax_element_type_id()
+        assert window_id(el) == 0
+    }
+}

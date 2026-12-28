@@ -18,6 +18,8 @@ shareable extern service Native {
     fn pointer_callback() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>
     fn uuid(display: u32) -> u64 = "CGDisplayCreateUUIDFromDisplayID"
     fn uuid_text(allocator: u64, uuid: u64) -> u64 = "CFUUIDCreateString"
+    fn data(allocator: u64, bytes: [u8]) -> u64 = "CFDataCreate"
+    fn remote_element(token: u64) -> u64 = "_AXUIElementCreateWithRemoteToken"
     fn preferences_sync(domain: u64) -> u8 = "CFPreferencesAppSynchronize"
     fn preference_flag(key: u64, domain: u64, valid: u64) -> u8 = "CFPreferencesGetAppBooleanValue"
     fn preference(key: u64, domain: u64) -> u64 = "CFPreferencesCopyAppValue"
@@ -118,7 +120,7 @@ priv fn attribute(element: u64, key: str) -> u64 needs { macos.system.Mac } {
     value
 }
 
-priv fn text_attribute(element: u64, key: str) -> str needs { macos.system.Mac } {
+fn text_attribute(element: u64, key: str) -> str needs { macos.system.Mac } {
     let value = attribute(element, key)
     if value == 0 { return "" }
     defer macos.system.Mac.release(value)
@@ -165,7 +167,7 @@ priv fn elements(pid: i32) -> u64 needs { macos.system.Mac } {
     list
 }
 
-priv fn window_id(element: u64) -> u32 needs { macos.system.Mac } {
+fn window_id(element: u64) -> u32 needs { macos.system.Mac } {
     if element == 0 || macos.system.Mac.type_id(element) != macos.system.Mac.ax_element_type_id() { return 0 }
     let id: u32 = 0
     let _ = macos.system.Mac.ax_set_timeout(element, 0.25)
@@ -195,19 +197,25 @@ priv fn Manager.collect(mut m: Manager, app: macos.apps.App, visible: Set<u32>) 
         let el = macos.system.Mac.array_value(list, i)
         let id = window_id(el)
         if id == 0 || text_attribute(el, "AXRole") != "AXWindow" { continue }
-        let .Some(frame) = read_frame(el) else { continue }
-        if !frame.is_valid() { continue }
-        let spaces: Vec<u64> = []
-        let ids = skylight.spaces.Spaces.space_ids(id) ?? []
-        for sid in ids { spaces.push(sid.value) }
-        m.windows.push(Window {
-            id, pid: app.pid, app: app.name.clone(), bundle: app.bundle_id.clone() ?? ""
-            frame, display: owner(m.displays, frame), spaces, visible: visible.contains(id)
-            title: text_attribute(el, "AXTitle"), subrole: text_attribute(el, "AXSubrole")
-            minimized: flag(el, "AXMinimized"), fullscreen: flag(el, "AXFullScreen")
-            movable: settable(el, "AXPosition"), resizable: settable(el, "AXSize"), dialog: is_dialog(el)
-        })
+        let _ = m.adopt(el, id, app, visible, .None)
     }
+}
+
+// A token marks a window that AXWindows omits. It is needed to find the element again.
+fn Manager.adopt(mut m: Manager, el: u64, id: u32, app: macos.apps.App, visible: Set<u32>, token: Option<u64>) -> bool needs { macos.system.Mac, skylight.spaces.Spaces } {
+    let .Some(frame) = read_frame(el) else { return false }
+    if !frame.is_valid() { return false }
+    let spaces: Vec<u64> = []
+    let ids = skylight.spaces.Spaces.space_ids(id) ?? []
+    for sid in ids { spaces.push(sid.value) }
+    m.windows.push(Window {
+        id, pid: app.pid, app: app.name.clone(), bundle: app.bundle_id.clone() ?? "", token
+        frame, display: owner(m.displays, frame), spaces, visible: visible.contains(id)
+        title: text_attribute(el, "AXTitle"), subrole: text_attribute(el, "AXSubrole")
+        minimized: flag(el, "AXMinimized"), fullscreen: flag(el, "AXFullScreen")
+        movable: settable(el, "AXPosition"), resizable: settable(el, "AXSize"), dialog: is_dialog(el)
+    })
+    true
 }
 
 fn Manager.scan(mut m: Manager) needs { Native, macos.system.Mac, macos.apps.Apps, macos.ax.Accessibility, macos.windows.Windows, skylight.windows.Windows, skylight.spaces.Spaces } fails { Error } {
@@ -254,6 +262,25 @@ fn Manager.scan(mut m: Manager) needs { Native, macos.system.Mac, macos.apps.App
     let known = Set.new<u32>()
     for w in m.windows { let _ = known.insert(w.id) }
     let server = skylight.windows.Windows.windows(snapshot.all_space_ids()) ?? []
+    let candidates = Map.new<i32, Set<u32>>()
+    let tokens = Map.new<u32, u64>()
+    for row in server {
+        if !is_candidate(row) { continue }
+        let ids = candidates.remove(row.owner.pid) ?? Set.new<u32>()
+        let _ = ids.insert(row.id)
+        candidates.insert(row.owner.pid, ids)
+        if m.tokens.lookup(row.id) is .Some(token) { tokens.insert(row.id, token) }
+    }
+    m.tokens = move tokens
+    m.scanning = false
+    let scans = Map.new<i32, RemoteScan>()
+    for app in apps {
+        if app.kind == .Background { continue }
+        let .Some(live) = candidates.lookup(app.pid) else { continue }
+        m.discover(app, live, mut known, visible)
+        if m.scans.remove(app.pid) is .Some(scan) { scans.insert(app.pid, scan) }
+    }
+    m.scans = move scans
     for row in server {
         if row.parent != 0 || row.level != 0 || known.contains(row.id) { continue }
         for app in apps {
@@ -287,7 +314,13 @@ fn Manager.scan(mut m: Manager) needs { Native, macos.system.Mac, macos.apps.App
     m.manual = move manual
 }
 
-fn find_element(w: Window) -> u64 needs { macos.system.Mac } fails { Error } {
+fn find_element(w: Window) -> u64 needs { Native, macos.system.Mac } fails { Error } {
+    if w.token is .Some(token) {
+        let el = remote_element(w.pid, token)
+        if window_id(el) == w.id { return el }
+        if el != 0 { macos.system.Mac.release(el) }
+        fail .Message("Window closed.")
+    }
     let list = elements(w.pid)
     if list == 0 { fail .Message("Cannot read application windows.") }
     defer macos.system.Mac.release(list)
@@ -312,7 +345,7 @@ fn minimize(w: Window, value: bool) needs { macos.system.Mac, Native } fails { E
     if !set_attribute(el, "AXMinimized", flag_value) { fail .Message("Cannot change minimized state.") }
 }
 
-fn place(w: Window, r: macos.Rect) needs { macos.system.Mac } fails { Error } {
+fn place(w: Window, r: macos.Rect) needs { Native, macos.system.Mac } fails { Error } {
     if !r.is_valid() { fail .Message("Invalid frame.") }
     if r == w.frame { return }
     let el = find_element(w)?
@@ -340,7 +373,7 @@ priv fn set_size(el: u64, size: macos.Size) -> bool needs { macos.system.Mac } {
     set_attribute(el, "AXSize", value)
 }
 
-fn focus_element(w: Window) needs { macos.system.Mac } fails { Error } {
+fn focus_element(w: Window) needs { Native, macos.system.Mac } fails { Error } {
     let el = find_element(w)?
     defer macos.system.Mac.release(el)
     let app = macos.system.Mac.ax_app(w.pid)
@@ -348,4 +381,9 @@ fn focus_element(w: Window) needs { macos.system.Mac } fails { Error } {
     defer macos.system.Mac.release(app)
     let _ = macos.system.Mac.ax_set_timeout(app, 0.25)
     let _ = set_attribute(app, "AXFocusedWindow", el)
+    if !set_attribute(el, "AXMain", macos.system.symbol_value(macos.system.Mac.boolean_true_symbol())) { fail .Message("Cannot make window main.") }
+    let raise = macos.system.cf_string("AXRaise")
+    if raise == 0 { fail .Message("Cannot raise window.") }
+    defer macos.system.Mac.release(raise)
+    if macos.system.Mac.ax_perform_action(el, raise) != 0 { fail .Message("Cannot raise window.") }
 }

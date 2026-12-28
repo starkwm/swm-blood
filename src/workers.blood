@@ -1,8 +1,10 @@
 namespace swm
 
+const JOB_SIZE: u64 = 72
+
 // The main loop owns the group and buffer. Only the worker accesses the buffer
 // between dispatch and successful group_wait. One batch per application may run.
-@repr(C) @derive(Copy)
+@repr(C)
 struct FrameJob {
     pid: i32
     id: u32
@@ -13,6 +15,7 @@ struct FrameJob {
     actual_width: f64 = 0.0
     actual_height: f64 = 0.0
     generation: u64
+    token: i64 = -1
 }
 
 @derive(Copy)
@@ -24,10 +27,10 @@ priv fn apply_frames(buffer: u64) needs { macos.system.Mac, Native } {
     defer macos.system.Mac.pool_pop(pool)
     let count = macos.system.word(buffer, 0)
     for i in 0..count {
-        let address = buffer + 8 + i * 64
+        let address = buffer + 8 + i * JOB_SIZE
         let job = load_job(address)
         let target = macos.Rect { x: job.x, y: job.y, width: job.width, height: job.height }
-        let w = Window { id: job.id, pid: job.pid, app: "", display: 0, frame: target }
+        let w = Window { id: job.id, pid: job.pid, app: "", display: 0, frame: target, token: if job.token < 0 { .None } else { .Some(job.token.to_u64()) } }
         let .Ok(el) = try find_element(w) else { continue }
         defer macos.system.Mac.release(el)
         let .Some(original) = read_frame(el) else { continue }
@@ -36,24 +39,24 @@ priv fn apply_frames(buffer: u64) needs { macos.system.Mac, Native } {
         let .Some(actual) = read_frame(el) else { continue }
         job.actual_width = actual.width
         job.actual_height = actual.height
-        let _ = Native.save_job(address, job, 64)
+        let _ = Native.save_job(address, job, JOB_SIZE)
     }
 }
 
 priv fn load_job(address: u64) -> FrameJob needs { Native } {
     let job = FrameJob { pid: 0, id: 0, x: 0.0, y: 0.0, width: 0.0, height: 0.0, generation: 0 }
-    let _ = Native.read_job(mut job, address, 64)
+    let _ = Native.read_job(mut job, address, JOB_SIZE)
     job
 }
 
 fn Batch.start(jobs: Vec<FrameJob>) -> Option<Batch> needs { Native, macos.system.Mac } {
     if jobs.is_empty() { return .None }
-    let buffer = macos.system.words(1 + jobs.len() * 8)
+    let buffer = macos.system.words(1 + jobs.len() * (JOB_SIZE / 8))
     if buffer == 0 { return .None }
     let group = Native.group()
     if group == 0 { macos.system.Mac.free(buffer); return .None }
     macos.system.set_word(buffer, 0, jobs.len())
-    for i in 0..jobs.len() { let _ = Native.save_job(buffer + 8 + i * 64, jobs[i], 64) }
+    for i in 0..jobs.len() { let _ = Native.save_job(buffer + 8 + i * JOB_SIZE, jobs[i], JOB_SIZE) }
     Native.submit(group, Native.queue(0, 0), buffer, Native.worker())
     .Some(Batch { group, buffer, count: jobs.len() })
 }
@@ -65,7 +68,7 @@ fn Manager.finish_batch(mut m: Manager, pid: i32, wait: bool) needs { std.sys.St
     defer Native.release_group(batch.group)
     defer macos.system.Mac.free(batch.buffer)
     for i in 0..batch.count {
-        let job = load_job(batch.buffer + 8 + i * 64)
+        let job = load_job(batch.buffer + 8 + i * JOB_SIZE)
         let .Some(a) = m.animations.lookup(job.id) else { continue }
         if a.start != job.generation || a.window.pid != pid { continue }
         let submitted = macos.Rect { x: job.x, y: job.y, width: job.width, height: job.height }
@@ -108,7 +111,7 @@ fn Manager.tick(mut m: Manager) needs { std.sys.Stdio, Native, macos.system.Mac 
         due.insert(w.display, now + interval)
         let r = if m.motion.duration == 0.0 { a.target } else { a.frame(now + interval) }
         let jobs = batches.remove(w.pid) ?? []
-        jobs.push(FrameJob { pid: w.pid, id, x: r.x, y: r.y, width: r.width, height: r.height, generation: a.start })
+        jobs.push(FrameJob { pid: w.pid, id, x: r.x, y: r.y, width: r.width, height: r.height, generation: a.start, token: if w.token is .Some(token) { token.to_i64() } else { -1 } })
         batches.insert(w.pid, jobs)
     }
     for id in finished { let _ = m.animations.remove(id) }

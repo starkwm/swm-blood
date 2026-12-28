@@ -64,7 +64,7 @@ See [commands](docs/commands.md) or run `./swm --help`.
 ## Differences from Swift swm
 
 - The client and daemon use Swift’s version 2 JSON protocol. For isolated testing, set `SWM_SOCKET` to an absolute path ending in `.sock` in a private directory. Never run two daemons against the same desktop.
-- Workspace, Accessibility and SkyLight events trigger scans. A periodic scan catches missed notifications. Windows awaiting Accessibility can appear as pending. Master and dwindle remember refused tile sizes. Windows can still overlap if their minimum sizes cannot fit.
+- Workspace, Accessibility and SkyLight events trigger scans. A periodic scan catches missed notifications. Applications can omit windows from their Accessibility list, such as those on other Spaces. The daemon probes for them in steps of about 50 ms per application, and they appear as pending until found. Master and dwindle remember refused tile sizes. Windows can still overlap if their minimum sizes cannot fit.
 - Animation writes run in per-application batches on dispatch workers at up to 60 Hz. Scheduling uses display refresh rates and a timer. Discovery and focus still use synchronous Accessibility calls. Pointer focus uses a listen-only event tap with a polling fallback. Desktop focus uses private SkyLight calls.
 - Rule patterns use Foundation’s NSRegularExpression. Use `swm --generate-completion-script fish`, `bash` or `zsh` for command and subcommand completion.
 - Space operations use private Objective-C methods. The daemon checks signatures and waits for confirmation. After a timeout, query state before trying again.

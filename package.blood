@@ -18,6 +18,8 @@ Package {
             "CFUUIDCreateString",
             "CGWarpMouseCursorPosition",
             "kCFBooleanFalse",
+            "CFDataCreate",
+            "_AXUIElementCreateWithRemoteToken",
             "CFPreferencesAppSynchronize",
             "CFPreferencesGetAppBooleanValue",
             "CFPreferencesCopyAppValue",

@@ -1,0 +1,85 @@
+<p align="center">
+    <img src="docs/swm-blood-banner.png" alt="swm-blood" width="600">
+</p>
+
+# swm-blood
+
+Experimental [Blood](https://blood-lang.org) port of [swm](https://github.com/starkwm/swm), the tiling window manager for macOS. For everyday use, install the supported Swift version.
+
+The executable is called `swm`. One process runs the daemon. Other invocations send commands to it. It starts in floating mode and supports master, monocle and dwindle layouts, per-Space settings, rules, JSON queries and window commands.
+
+## Requirements
+
+- Apple silicon Mac with macOS 26 or later
+- Blood 0.0.22
+- Accessibility permission for the built executable
+
+The source is Blood. It uses [stark-blood](https://github.com/starkwm/stark-blood) for macOS services, IPC and SkyLight queries, with additional native bindings for window control and Space operations. Private APIs can change between macOS releases.
+
+## Try it
+
+From this checkout, build the binary and start with an empty configuration. Stop any other window manager first. The Blood daemon uses its own socket at `~/.config/swm-blood/control.sock`. Both window managers can run at once and would compete for the same windows.
+
+```fish
+blood pkg fetch
+make build
+./swm start --config /dev/null
+```
+
+If macOS denies access, grant the built `swm` executable Accessibility permission in System Settings and restart it. On newer macOS versions see the [Swift project's permission guide](https://github.com/starkwm/swm/blob/main/docs/getting-started.md#grant-accessibility-permission).
+
+In a second terminal, with two resizable windows on the same desktop, try these commands.
+
+```fish
+./swm query windows
+./swm config gap 8
+./swm config padding 8
+./swm config layout --space current master
+./swm window swap next
+./swm config layout --space current dwindle
+./swm config preserve-split on
+./swm window toggle-split
+./swm config layout float
+```
+
+Press Ctrl-C in the daemon terminal to stop it. Switching to float or stopping leaves windows at their last frames.
+
+## Configuration
+
+Without `--config`, startup reads `~/.config/swm/swmrc` if present. Only use a trusted file. It executes with the daemon's permissions and can run arbitrary programs. Executable files use their own interpreter. Other files run with `/bin/sh`. The script gets the directory containing the Blood binary first on PATH.
+
+```sh
+#!/bin/sh
+set -e
+swm config padding 8 --top 12
+swm config gap 8
+swm config layout dwindle
+swm rule add label=settings bundle-id=com.apple.systempreferences manage=off
+```
+
+Run `./swm reload` to reread the default file, or `./swm reload --config PATH` for another file. A successful reload replaces the old rules. A failed reload discards the staged rules and restores settings. Window moves and programs started by the script cannot be undone.
+
+See [commands](docs/commands.md) or run `./swm --help`.
+
+## Differences from Swift swm
+
+- Use the Blood binary for both the daemon and the client. The IPC formats differ.
+- Desktop changes are polled. Inventory covers movable Accessibility windows of regular applications. A missing or inaccessible window can be absent from queries. Apps that reject a tile can overlap neighbours. There is no minimum-size learning.
+- Animations and focus changes use synchronous Accessibility calls. A slow application can delay other updates. Pointer focus is approximate, and a display with no visible window gets a cursor warp only.
+- Rule patterns use Blood's regex engine. Shell completion generation is unavailable.
+- Space operations use private Objective-C methods. The daemon checks signatures and waits for confirmation. After a timeout, query state before trying again.
+
+## Development
+
+```fish
+make check
+make lint
+make test
+make build
+```
+
+Tests use synthetic desktop state and temporary sockets. To include a read-only snapshot of the logged-in desktop, run `env SWM_LIVE=1 blood test -k 'desktop snapshot'`. This does not grant Accessibility or move windows.
+
+## License
+
+BSD 3-Clause. See [LICENSE](LICENSE).

@@ -1,0 +1,111 @@
+namespace swm
+
+// Check Objective-C signatures before calling private SkyLight operations.
+extern service Bridge {
+    fn method(cls: u64, sel: u64) -> u64 = "class_getInstanceMethod"
+    fn count(method: u64) -> u32 = "method_getNumberOfArguments"
+    fn result(method: u64) -> u64 = "method_copyReturnType"
+    fn argument(method: u64, index: u32) -> u64 = "method_copyArgumentType"
+    fn init(object: u64, sel: u64, arg: u64, space: u64) -> u64 = "objc_msgSend"
+    fn perform(object: u64, sel: u64) = "objc_msgSend"
+}
+
+priv fn check_type(text: u64, expected: u8) -> bool needs { macos.system.Mac } {
+    if text == 0 { return false }
+    defer macos.system.Mac.free(text)
+    let c: u8 = 0
+    let _ = macos.system.Mac.load_byte(mut c, text, 1)
+    macos.system.Mac.strlen(text) == 1 && c == expected
+}
+
+priv fn operation(cls: u64, sel: u64, arg: u64, space: u64) -> u64 needs { macos.system.Mac, Bridge } fails { Error } {
+    let init = Bridge.method(cls, sel)
+    let perform = Bridge.method(cls, macos.system.Mac.selector(c"performWithWMBridgeDelegate"))
+    let count: u32 = if space == 0 { 3 } else { 4 }
+    if cls == 0 || init == 0 || perform == 0 || Bridge.count(init) != count || Bridge.count(perform) != 2 ||
+        !check_type(Bridge.result(init), '@') || !check_type(Bridge.result(perform), 'v') ||
+        !check_type(Bridge.argument(init, 2), '@') || (count == 4 && !check_type(Bridge.argument(init, 3), 'Q')) {
+        fail .Message("Space operation unavailable on this macOS version.")
+    }
+    let object = macos.system.Mac.send(cls, macos.system.Mac.selector(c"alloc"))
+    let op = if space == 0 { macos.system.Mac.send_word(object, sel, arg) } else { Bridge.init(object, sel, arg, space) }
+    if op == 0 { fail .Message("Could not create Space operation.") }
+    op
+}
+
+priv fn numbers(ids: Vec<u64>) -> u64 needs { macos.system.Mac } {
+    let array = macos.system.Mac.send(macos.system.Mac.class(c"NSMutableArray"), macos.system.Mac.selector(c"array"))
+    for id in ids {
+        let n = macos.system.Mac.send_word(macos.system.Mac.class(c"NSNumber"), macos.system.Mac.selector(c"numberWithUnsignedLongLong:"), id)
+        let _ = macos.system.Mac.send_word(array, macos.system.Mac.selector(c"addObject:"), n)
+    }
+    array
+}
+
+fn Manager.activate(m: Manager, index: u64) needs { macos.system.Mac, Bridge, skylight.spaces.Spaces } fails { Error } {
+    if index == 0 || index > m.spaces.len() { fail .Message("Space not found.") }
+    let target = m.spaces[index - 1]
+    let hide: Vec<u64> = []
+    for s in m.spaces {
+        if s.owner != target.owner { continue }
+        if !s.normal { fail .Message("Display must contain only normal desktop Spaces.") }
+        if s.id != target.id { hide.push(s.id) }
+    }
+    let snapshot = try { skylight.spaces.Spaces.snapshot()? } catch { _ => fail .Message("Cannot read Spaces.") }
+    if !snapshot.is_complete() { fail .Message("Space transition in progress.") }
+    for d in snapshot.displays {
+        if d.id.value == target.owner && d.current_space_id == .Some(skylight.types.SpaceId { value: target.id }) { return }
+    }
+    let pool = macos.system.Mac.pool_push()
+    defer macos.system.Mac.pool_pop(pool)
+    let display = macos.system.cf_string(target.owner)
+    if display == 0 { fail invalid() }
+    defer macos.system.Mac.release(display)
+    let sel = macos.system.Mac.selector(c"initWithSpaces:")
+    let show = operation(macos.system.Mac.class(c"SLSBridgedShowSpacesOperation"), sel, numbers([target.id]), 0)?
+    defer Bridge.perform(show, macos.system.Mac.selector(c"release"))
+    let hidden = operation(macos.system.Mac.class(c"SLSBridgedHideSpacesOperation"), sel, numbers(hide), 0)?
+    defer Bridge.perform(hidden, macos.system.Mac.selector(c"release"))
+    let current = operation(macos.system.Mac.class(c"SLSBridgedManagedDisplaySetCurrentSpaceOperation"), macos.system.Mac.selector(c"initWithDisplayIdentifier:spaceID:"), display, target.id)?
+    defer Bridge.perform(current, macos.system.Mac.selector(c"release"))
+    let perform = macos.system.Mac.selector(c"performWithWMBridgeDelegate")
+    Bridge.perform(show, perform)
+    Bridge.perform(hidden, perform)
+    Bridge.perform(current, perform)
+    for _ in 0..40 {
+        macos.system.sleep_ns(50_000_000)
+        let id = skylight.spaces.Spaces.current_space(skylight.types.DisplayId { value: target.owner.clone() }) ?? .None
+        if id == .Some(skylight.types.SpaceId { value: target.id }) { return }
+    }
+    fail .Message("Space activation submitted but not confirmed.")
+}
+
+fn Manager.destination(m: Manager, w: Window, selector: str) -> u64 fails { Error } {
+    if w.spaces.len() != 1 || !m.spaces[m.space_index(w.space())?].normal { fail .Message("Expected one desktop Space.") }
+    let ids: Vec<u64> = []
+    let index: u64 = 0
+    for i in 0..m.spaces.len() {
+        let s = m.spaces[i]
+        if !s.normal { continue }
+        if selector == "${i + 1}" { return s.id }
+        if s.id == w.space() { index = ids.len() }
+        ids.push(s.id)
+    }
+    if selector != "next" && selector != "prev" { fail .Message("Desktop Space not found.") }
+    ids[cycle(index, ids.len(), selector)]
+}
+
+fn move_space(w: Window, target: u64) needs { macos.system.Mac, Bridge, skylight.spaces.Spaces } fails { Error } {
+    if target == w.space() { return }
+    let pool = macos.system.Mac.pool_push()
+    defer macos.system.Mac.pool_pop(pool)
+    let op = operation(macos.system.Mac.class(c"SLSBridgedMoveWindowsToManagedSpaceOperation"), macos.system.Mac.selector(c"initWithWindows:spaceID:"), numbers([w.id.to_u64()]), target)?
+    defer Bridge.perform(op, macos.system.Mac.selector(c"release"))
+    Bridge.perform(op, macos.system.Mac.selector(c"performWithWMBridgeDelegate"))
+    for _ in 0..40 {
+        macos.system.sleep_ns(50_000_000)
+        let ids = skylight.spaces.Spaces.space_ids(w.id) ?? []
+        if ids.len() == 1 && ids[0].value == target { return }
+    }
+    fail .Message("Space move submitted but not confirmed.")
+}

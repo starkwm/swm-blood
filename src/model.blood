@@ -1,0 +1,159 @@
+namespace swm
+
+struct Display {
+    id: u32
+    uuid: str
+    frame: macos.Rect
+    usable: macos.Rect
+    current: u64 = 0
+}
+
+struct Space {
+    id: u64
+    owner: str
+    fullscreen: bool
+    normal: bool = true
+    settings: Settings
+    layouts: Map<u32, Layout> = Map.new()
+}
+
+struct Window {
+    id: u32
+    pid: i32
+    app: str
+    bundle: str = ""
+    title: str = ""
+    subrole: str = "AXStandardWindow"
+    frame: macos.Rect
+    display: u32
+    spaces: Vec<u64> = []
+    minimized: bool = false
+    fullscreen: bool = false
+    resizable: bool = true
+    dialog: bool = false
+    visible: bool = true
+    reason: str = ""
+}
+
+fn Window.space(w: Window) -> u64 { w.spaces.get_cloned(0) ?? 0 }
+
+struct Manager {
+    motion: Motion = Motion {}
+    animations: Map<u32, Animation> = Map.new()
+    pointer: Option<macos.Point> = .None
+    defaults: Settings = Settings {}
+    displays: Vec<Display> = []
+    spaces: Vec<Space> = []
+    windows: Vec<Window> = []
+    placed: Map<u32, Placement> = Map.new()
+    manual: Map<u32, bool> = Map.new()
+    focus: u32 = 0
+    recent: u32 = 0
+    active: u64 = 0
+    last_display: u32 = 0
+    rules: Vec<Rule> = []
+}
+
+fn Manager.display(m: Manager, id: u32) -> Display fails { Error } {
+    for d in m.displays { if d.id == id { return d.clone() } }
+    fail .Message("Display not found.")
+}
+
+fn Manager.space_index(m: Manager, id: u64) -> u64 fails { Error } {
+    for i in 0..m.spaces.len() { if m.spaces[i].id == id { return i } }
+    fail .Message("Space not found.")
+}
+
+fn Manager.window(m: Manager, id: u32) -> Window fails { Error } {
+    for w in m.windows { if w.id == id { return w.clone() } }
+    fail .Message("Window not found.")
+}
+
+fn Manager.configure(mut m: Manager, key: str, move args: Vec<str>) -> str fails { Error } {
+    if key == "animation-duration" || key == "animation-easing" || key == "focus-follows-mouse" {
+        return m.motion.configure(key, args)?
+    }
+    let selector = take_option(mut args, "--space")?
+    let scope: Option<u64> = .None
+    let base = m.defaults.clone()
+    if selector is .Some(v) {
+        let index = if v == "current" { m.space_index(m.active)? } else { number(v)? - 1 }
+        if index >= m.spaces.len() { fail .Message("Space not found.") }
+        scope = .Some(index)
+        base = m.spaces[index].settings.clone()
+    }
+    if args.is_empty() { return base.read(key)? }
+    let change = parse_change(base, key, args)?
+    if scope.is_none() { change.apply(mut m.defaults) }
+    for i in 0..m.spaces.len() {
+        if scope.is_some() && scope != .Some(i) { continue }
+        change.apply(mut m.spaces[i].settings)
+        if key == "split-ratio" || (key == "preserve-split" && !change.settings.preserve) {
+            m.spaces[i].reset_splits(key)
+        }
+    }
+    ""
+}
+
+fn Space.reset_splits(mut s: Space, key: str) {
+    let layouts = Map.new<u32, Layout>()
+    for id in s.layouts.keys_view() {
+        let .Some(l) = s.layouts.lookup(id) else { continue }
+        let branches = Map.new<str, Split>()
+        for path in l.branches.keys_view() {
+            let .Some(split) = l.branches.lookup(path) else { continue }
+            if key == "split-ratio" { split.ratio = s.settings.split } else { split.vertical = .None }
+            branches.insert(path.clone(), split)
+        }
+        l.branches = move branches
+        layouts.insert(id, l)
+    }
+    s.layouts = move layouts
+}
+
+fn reason(w: Window, manual: Option<bool>, managed: Option<bool>, s: Settings) -> str {
+    if w.minimized { return "minimized" }
+    if w.fullscreen { return "native-fullscreen" }
+    if w.spaces.is_empty() { return "pending" }
+    if w.spaces.len() > 1 { return "multiple-spaces" }
+    if !w.resizable { return "not-resizable" }
+    if w.subrole != "AXStandardWindow" { return "unsupported-subrole" }
+    if w.dialog && managed != .Some(true) { return "dialog" }
+    if manual == .Some(true) { return "manual" }
+    if manual.is_none() && managed == .Some(false) { return "rule" }
+    if s.layout == "float" { return "float-layout" }
+    ""
+}
+
+fn Manager.classify(mut m: Manager) {
+    for w in mut m.windows {
+        let settings = m.defaults.clone()
+        for space in m.spaces {
+            if space.id == w.space() { settings = space.settings.clone() }
+        }
+        w.reason = reason(w, m.manual.lookup(w.id), management(m.rules, w), settings)
+    }
+}
+
+fn Manager.plan(mut m: Manager, insertion: u32) -> Map<u32, macos.Rect> {
+    m.classify()
+    let frames = Map.new<u32, macos.Rect>()
+    for space in mut m.spaces {
+        if !space.normal { continue }
+        for d in m.displays {
+            if d.current != space.id { continue }
+            let ids: Vec<u32> = []
+            for w in m.windows {
+                if w.space() == space.id && w.display == d.id && w.visible && w.reason.is_empty() { ids.push(w.id) }
+            }
+            let layout = space.layouts.remove(d.id) ?? Layout {}
+            layout.sync(ids, insertion, space.settings.split)
+            let targets = layout.frames(d.usable, space.settings)
+            for id in ids {
+                if targets.lookup(id) is .Some(r) { frames.insert(id, r) }
+            }
+            space.layouts.insert(d.id, layout)
+        }
+    }
+    frames
+}

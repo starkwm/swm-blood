@@ -1,0 +1,222 @@
+namespace swm
+
+struct Reload {
+    token: str
+    motion: Motion
+    defaults: Settings
+    settings: Map<u64, Settings>
+    staged: Manager
+}
+
+struct Daemon {
+    level: str = "info"
+    model: Manager = Manager {}
+    reload: Option<Reload> = .None
+    refused: Map<u32, macos.Rect> = Map.new()
+}
+
+fn Daemon.transaction(mut d: Daemon, args: Vec<str>) fails { Error } {
+    if args.len() != 2 { fail invalid() }
+    if args[0] == "begin" {
+        if d.reload.is_some() { fail .Message("Reload already in progress.") }
+        let _ = number(args[1])?
+        let settings = Map.new<u64, Settings>()
+        for s in d.model.spaces { settings.insert(s.id, s.settings.clone()) }
+        d.reload = .Some(Reload {
+            token: args[1].clone(), motion: d.model.motion.clone(), defaults: d.model.defaults.clone(), settings
+            staged: Manager {}
+        })
+        return
+    }
+    let .Some(saved) = d.reload else { fail .Message("No active reload.") }
+    if saved.token != args[1] { fail .Message("Invalid reload token.") }
+    if args[0] == "rollback" {
+        d.model.motion = saved.motion.clone()
+        d.model.defaults = saved.defaults.clone()
+        for s in mut d.model.spaces {
+            s.settings = saved.settings.get(s.id) ?? saved.defaults.clone()
+            s.reset_splits("split-ratio")
+        }
+    } else if args[0] == "commit" {
+        d.model.rules = saved.staged.rules.clone()
+    } else { fail invalid() }
+    d.reload = .None
+}
+
+fn Daemon.reflow(mut d: Daemon, insertion: u32) needs { std.sys.Stdio, Bridge, macos.system.Mac, skylight.spaces.Spaces } {
+    if !d.model.rules.is_empty() || !d.model.placed.is_empty() {
+        d.model.classify()
+        d.model.apply_placements()
+    }
+    let frames = d.model.plan(insertion)
+    let attempted = Map.new<u32, macos.Rect>()
+    for i in 0..d.model.windows.len() {
+        let w = d.model.windows[i].clone()
+        let .Some(r) = frames.lookup(w.id) else { continue }
+        if r == w.frame { continue }
+        attempted.insert(w.id, r)
+        if d.refused.lookup(w.id) == .Some(r) { continue }
+        if (try d.model.arrange(w, r)) is .Err(e) {
+            if d.level != "error" { std.sys.Stdio.eprintln("swm: Window ${w.id}: ${e.message()}") }
+        } else if !d.model.animations.contains(w.id) { d.model.windows[i].frame = r }
+    }
+    d.refused = move attempted
+}
+
+fn Daemon.refresh(mut d: Daemon) needs {
+    std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.ax.Accessibility, macos.apps.Apps, macos.windows.Windows, skylight.spaces.Spaces,
+} fails { Error } {
+    let previous = d.model.focus
+    d.model.scan()?
+    if Native.pressed(0, 0) != 0 {
+        d.model.animations.clear()
+        d.model.classify()
+        d.refused.clear()
+        return
+    }
+    d.reflow(previous)
+}
+
+fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str needs {
+    std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.ax.Accessibility, macos.apps.Apps, skylight.spaces.Spaces,
+} fails { Error } {
+    let args = request.arguments
+    if args.is_empty() { fail invalid() }
+    let action = args[0]
+    if d.level == "debug" { std.sys.Stdio.eprintln("swm: ${request.command} $action") }
+    let rest = args.slice(1, args.len())
+    match request.command {
+        "query" => return d.model.query(action, rest)?
+        "config" => {
+            let value = d.model.configure(action, rest)?
+            if !value.is_empty() { return value }
+        }
+        "rule" => {
+            if d.reload is .Some(saved) {
+                if request.value == .Some(.Str { value: saved.token.clone() }) {
+                    let pending = saved.clone()
+                    let output = pending.staged.rule(action, rest)?
+                    d.reload = .Some(move pending)
+                    return output
+                }
+            }
+            let value = d.model.rule(action, rest)?
+            if !value.is_empty() { return value }
+        }
+        "reload" => d.transaction(args)?
+        "space" => {
+            if action != "activate" || rest.len() != 1 { fail invalid() }
+            d.model.activate(number(rest[0])?)?
+            return ""
+        }
+        "window" => {
+            if action == "move" && rest.contains("--space") {
+                let target = take_option(mut rest, "--space")? ?? ""
+                let selector = take_option(mut rest, "--window")? ?? ""
+                if !rest.is_empty() { fail invalid() }
+                let w = d.model.select(selector)?
+                move_space(w, d.model.destination(w, target)?)?
+                return ""
+            }
+            d.model.command(action, rest)?
+            if action == "move" || action == "minimize" || action == "unminimize" { return "" }
+        }
+        "display" => {
+            if action != "focus" || rest.len() != 1 { fail invalid() }
+            d.model.focus_display(rest[0])?
+        }
+        _ => fail invalid()
+    }
+    d.refused.clear()
+    let focus = d.model.focus
+    d.reflow(focus)
+    ""
+}
+
+fn Daemon.poll(mut d: Daemon, socket: ipc.service.Socket, delay: u64) needs {
+    std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.ax.Accessibility, macos.apps.Apps, macos.windows.Windows,
+    skylight.spaces.Spaces, ipc.service.ControlSocket,
+} fails { Error } {
+    let events = try { ipc.service.ControlSocket.poll(socket, .Some(delay))? } catch { e => fail .Message(e.message()) }
+    for event in move events {
+        match move event {
+            .Request { id, request } => {
+                let response = try {
+                    if request.command == "space" || request.command == "window" || request.command == "display" || request.command == "query" { d.refresh()? }
+                    let output = d.dispatch(request)?
+                    ipc.message.ControlResponse.with_value(.Str { value: output })
+                } catch { e => ipc.message.ControlResponse.failure(e.message()) }
+                ipc.service.ControlSocket.reply(socket, id, ipc.server.Reply { response })
+            }
+            .InvalidRequest { id, error } => ipc.service.ControlSocket.reply(socket, id, ipc.server.Reply { response: ipc.message.ControlResponse.failure(error) })
+            _ => {}
+        }
+    }
+}
+
+fn Daemon.startup(mut d: Daemon, socket: ipc.service.Socket, config: str, signals: std.sys.SignalWatcher) needs {
+    std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.ax.Accessibility, macos.apps.Apps, macos.windows.Windows,
+    skylight.spaces.Spaces, ipc.service.ControlSocket, std.sys.Process, std.sys.Env, std.sys.Signals,
+} fails { Error } {
+    let cmd = script(config)?
+    let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true }
+    let child = try { std.sys.spawn_io(cmd, opts)? } catch { _ => fail .Message("Cannot start $config.") }
+    errdefer std.sys.IoChild.abort(move child)
+    loop {
+        let status = try { child.try_wait()? } catch { _ => fail .Message("Cannot read script status.") }
+        if status is .Some(exit) {
+            if !(exit == .Code { code: 0 }) { fail .Message("Configuration failed: $config") }
+            break
+        }
+        if (std.sys.Signals.try_recv(signals) ?? .None).is_some() { fail .Message("Startup interrupted.") }
+        d.poll(socket, 20_000_000)?
+    }
+    let _ = std.sys.IoChild.close_exit(move child) ?? .Unknown
+}
+
+fn serve(path: str, config: str, level: str) needs {
+    Bridge, Native, macos.system.Mac, macos.loop.MainLoop, macos.ax.Accessibility, macos.apps.Apps, macos.windows.Windows,
+    skylight.spaces.Spaces, ipc.service.ControlSocket, std.sys.Process, std.sys.Env, std.sys.Signals, std.sys.Stdio,
+} fails { Error } {
+    if !macos.ax.Accessibility.is_trusted(true) { fail .Message("Grant Accessibility permission to swm and restart.") }
+    let socket = try { ipc.service.ControlSocket.open(ipc.server.Config { path: path.clone(), service_name: "swm" })? } catch { e => fail .Message(e.message()) }
+    defer ipc.service.ControlSocket.close(move socket)
+    let signals = try { std.sys.Signals.open([.Int, .Term])? } catch { _ => fail .Message("Cannot install signal handlers.") }
+    defer close_signals(move signals)
+    let l = try { macos.loop.MainLoop.open()? } catch { _ => fail .Message("Cannot open main loop.") }
+    defer macos.loop.MainLoop.close(move l)
+    if ipc.service.ControlSocket.poll_fd(socket) is .Some(fd) {
+        try { macos.loop.MainLoop.watch(l, fd)? } catch { _ => fail .Message("Cannot watch control socket.") }
+    }
+    let d = Daemon { level: level.clone() }
+    d.refresh()?
+    if level == "debug" || level == "info" { std.sys.Stdio.eprintln("swm: Listening on $path") }
+    if !config.is_empty() { d.startup(socket, config, signals)? }
+    macos.loop.MainLoop.after(l, 1, 300_000_000)
+    loop {
+        if (std.sys.Signals.try_recv(signals) ?? .None).is_some() { break }
+        d.poll(socket, 0)?
+        if !d.model.animations.is_empty() || d.model.motion.follow != "off" {
+            if Native.pressed(0, 0) == 0 {
+                if !d.model.animations.is_empty() { d.model.tick() }
+                d.model.follow_pointer()
+            }
+        }
+        let delay: u64 = if !d.model.animations.is_empty() { 16_666_667 } else if d.model.motion.follow != "off" { 50_000_000 } else { 300_000_000 }
+        let event = try { macos.loop.MainLoop.next(l, .Some(delay))? } catch { _ => fail .Message("Main loop failed.") }
+        if event == .Some(.Timer(1)) {
+            if d.reload is .Some(saved) {
+                let pid = std.num.parse_u64(saved.token) ?? 0
+                if (try std.sys.Process.kill(pid, 0)) is .Err(_) {
+                    d.transaction(["rollback", saved.token.clone()])?
+                }
+            }
+            if (try d.refresh()) is .Err(e) { std.sys.Stdio.eprintln("swm: ${e.message()}") }
+            macos.loop.MainLoop.after(l, 1, 300_000_000)
+        }
+    }
+}
+
+priv fn close_signals(move signals: std.sys.SignalWatcher) needs { std.sys.Signals, std.sys.Stdio } {
+    if (try std.sys.Signals.close(move signals)) is .Err(_) { std.sys.Stdio.eprintln("swm: Failed to close signal watcher.") }
+}

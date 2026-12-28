@@ -1,0 +1,167 @@
+namespace swm
+
+priv fn frame_json(r: macos.Rect) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("x", std.json.Value.from_f64(r.x))
+    obj.push("y", std.json.Value.from_f64(r.y))
+    obj.push("width", std.json.Value.from_f64(r.width))
+    obj.push("height", std.json.Value.from_f64(r.height))
+    obj.finish()
+}
+
+priv fn num(n: u64) -> std.json.Value { std.json.Value.from_u64(n) }
+priv fn string(s: str) -> std.json.Value { .Str { value: s.clone() } }
+priv fn boolean(b: bool) -> std.json.Value { .Bool { value: b } }
+
+fn belongs(s: Space, d: Display) -> bool { s.owner == "Main" || s.owner == d.uuid }
+
+priv fn Manager.display_json(m: Manager, i: u64) -> std.json.Value {
+    let d = m.displays[i]
+    let obj = std.json.object()
+    let indices: Vec<std.json.Value> = []
+    for j in 0..m.spaces.len() {
+        if belongs(m.spaces[j], d) { indices.push(num(j + 1)) }
+    }
+    obj.push("id", num(d.id.to_u64()))
+    obj.push("uuid", string(d.uuid))
+    obj.push("index", num(i + 1))
+    obj.push("frame", frame_json(d.frame))
+    obj.push("spaces", .List { items: indices.items })
+    obj.push("has-focus", boolean(d.current != 0 && d.current == m.active))
+    obj.finish()
+}
+
+priv fn Manager.space_json(m: Manager, i: u64) -> std.json.Value {
+    let s = m.spaces[i]
+    let obj = std.json.object()
+    let displays: Vec<std.json.Value> = []
+    let windows: Vec<std.json.Value> = []
+    let visible = false
+    for d in m.displays {
+        if belongs(s, d) { displays.push(num(d.id.to_u64())) }
+        if d.current == s.id { visible = true }
+    }
+    for w in m.windows { if w.spaces.contains(s.id) { windows.push(num(w.id.to_u64())) } }
+    obj.push("id", num(s.id))
+    obj.push("index", num(i + 1))
+    obj.push("type", string(if s.fullscreen { "fullscreen" } else if s.normal { "normal" } else { "unknown" }))
+    obj.push("displays", .List { items: displays.items })
+    obj.push("windows", .List { items: windows.items })
+    obj.push("has-focus", boolean(s.id == m.active))
+    obj.push("is-visible", boolean(visible))
+    obj.push("is-native-fullscreen", boolean(s.fullscreen))
+    obj.finish()
+}
+
+priv fn Manager.window_json(m: Manager, w: Window) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("id", num(w.id.to_u64()))
+    obj.push("pid", std.json.Value.from_i64(w.pid.to_i64()))
+    obj.push("app", string(w.app))
+    obj.push("title", string(w.title))
+    obj.push("frame", frame_json(w.frame))
+    obj.push("role", string("AXWindow"))
+    obj.push("subrole", string(w.subrole))
+    obj.push("display", if w.display == 0 { .Null } else { num(w.display.to_u64()) })
+    let index: Option<u64> = try m.space_index(w.space())
+    obj.push("space", if index is .Some(i) { num(i + 1) } else { .Null })
+    obj.push("layer", if w.visible { num(0) } else { .Null })
+    obj.push("can-move", boolean(true))
+    obj.push("can-resize", boolean(w.resizable))
+    obj.push("has-focus", if m.focus == 0 { .Null } else { boolean(w.id == m.focus) })
+    obj.push("has-ax-reference", boolean(true))
+    obj.push("is-native-fullscreen", boolean(w.fullscreen))
+    obj.push("is-visible", boolean(w.visible))
+    obj.push("is-minimized", boolean(w.minimized))
+    let state = match w.reason {
+        "" => "tiled"
+        "pending" => "pending"
+        "minimized" | "native-fullscreen" => "excluded"
+        _ => "floating"
+    }
+    obj.push("tiling", string(state))
+    obj.push("tiling-reason", if w.reason.is_empty() || w.reason == "pending" { .Null } else { string(w.reason) })
+    obj.finish()
+}
+
+fn Manager.current_display(m: Manager) -> u32 {
+    for w in m.windows { if w.id == m.focus { return w.display } }
+    for d in m.displays { if d.current == m.active { return d.id } }
+    0
+}
+
+fn Manager.query(m: Manager, kind: str, args: Vec<str>) -> str fails { Error } {
+    let singular = !kind.ends_with("s")
+    let domain = if singular { "$kind" } else { kind[0..kind.len() - 1].clone() }
+    let kinds: Vec<str> = ["display", "space", "window"]
+    if !kinds.contains(domain) { fail invalid() }
+    let selector = ""
+    let target: u64 = 0
+    if singular {
+        if args.len() > 1 { fail invalid() }
+        selector = "--$kind"
+        if !args.is_empty() { target = number(args[0])? }
+    } else if !args.is_empty() {
+        if args.len() != 2 { fail invalid() }
+        selector = args[0].clone()
+        target = number(args[1])?
+    }
+    let rows: Vec<std.json.Value> = []
+    let single = singular || selector == "--window" || (selector == "--space" && domain != "window") || (selector == "--display" && domain == "display")
+    let display: u32 = 0
+    let space: u64 = 0
+    let window: u32 = 0
+    match selector {
+        "--display" => {
+            if target == 0 { display = m.current_display() }
+            else if target <= m.displays.len() { display = m.displays[target - 1].id }
+        }
+        "--space" => {
+            if target == 0 { space = m.active }
+            else if target <= m.spaces.len() { space = m.spaces[target - 1].id }
+            for s in m.spaces {
+                if s.id == space {
+                    for d in m.displays {
+                        if belongs(s, d) { display = d.id; break }
+                    }
+                }
+            }
+        }
+        "--window" => {
+            for w in m.windows {
+                if (target == 0 && w.id == m.focus) || target == w.id.to_u64() {
+                    window = w.id
+                    display = w.display
+                    space = w.space()
+                }
+            }
+        }
+        "" => {}
+        _ => fail invalid()
+    }
+    match domain {
+        "display" => {
+            for i in 0..m.displays.len() {
+                if selector.is_empty() || m.displays[i].id == display { rows.push(m.display_json(i)) }
+            }
+        }
+        "space" => {
+            for i in 0..m.spaces.len() {
+                let s = m.spaces[i]
+                let include = selector.is_empty() || s.id == space
+                if selector == "--display" {
+                    for d in m.displays { if d.id == display && belongs(s, d) { include = true } }
+                }
+                if include { rows.push(m.space_json(i)) }
+            }
+        }
+        _ => {
+            for w in m.windows {
+                if selector.is_empty() || w.id == window || (selector == "--display" && display != 0 && w.display == display)
+                    || (selector == "--space" && w.spaces.contains(space)) { rows.push(m.window_json(w)) }
+            }
+        }
+    }
+    if single { return std.json.encode(rows.pop() ?? std.json.Value.Null) }
+    std.json.encode(rows)
+}

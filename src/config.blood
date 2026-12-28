@@ -1,0 +1,142 @@
+namespace swm
+
+enum Error { Message(str) }
+
+fn invalid() -> Error { .Message("Invalid arguments. See swm --help.") }
+
+fn integer(text: str) -> i64 fails { Error } {
+    let n = try { std.num.parse_i64(text)? } catch { _ => fail .Message("Expected an integer, got '$text'.") }
+    if n < -2147483648 || n > 2147483647 { fail .Message("Integer out of range.") }
+    n
+}
+
+fn number(text: str) -> u64 fails { Error } {
+    let n = try { std.num.parse_u64(text)? } catch { _ => fail invalid() }
+    if n == 0 { fail invalid() }
+    n
+}
+
+fn signed(text: str) -> bool { text.starts_with("+") || text.starts_with("-") }
+
+fn points(text: str, old: i64) -> i64 fails { Error } {
+    let n = integer(text)?
+    std.num.clamp(if signed(text) { old + n } else { n }, 0, 2147483647)
+}
+
+fn ratio(text: str, old: f64) -> f64 fails { Error } {
+    let n = try { std.num.parse_f64(text)? } catch { _ => fail invalid() }
+    if !(n >= -1.0 && n <= 1.0) { fail invalid() }
+    if signed(text) { return std.num.clamp(old + n, 0.1, 0.9) }
+    if n < 0.1 || n > 0.9 { fail .Message("Ratio must be between 0.1 and 0.9.") }
+    n
+}
+
+fn take_option(mut args: Vec<str>, key: str) -> Option<str> fails { Error } {
+    let kept: Vec<str> = []
+    let value: Option<str> = .None
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == key {
+            i += 1
+            if value.is_some() || i == args.len() || args[i].is_empty() { fail invalid() }
+            value = .Some(args[i].clone())
+        } else {
+            kept.push(args[i].clone())
+        }
+        i += 1
+    }
+    args = move kept
+    value
+}
+
+fn Settings.read(s: Settings, key: str) -> str fails { Error } {
+    match key {
+        "layout" => s.layout.clone()
+        "master-placement" => s.placement.clone()
+        "master-ratio" => "${s.master}"
+        "split-ratio" => "${s.split}"
+        "preserve-split" => if s.preserve { "on" } else { "off" }
+        "gap" => "${s.gap}"
+        "padding" => "--top ${s.top} --bottom ${s.bottom} --left ${s.left} --right ${s.right}"
+        _ => fail .Message("Unknown setting '$key'.")
+    }
+}
+
+struct Change {
+    key: str
+    settings: Settings
+    sides: Vec<str> = []
+}
+
+fn parse_change(base: Settings, key: str, args: Vec<str>) -> Change fails { Error } {
+    let s = base.clone()
+    let sides: Vec<str> = []
+    if key == "padding" {
+        let rest = args.clone()
+        let flags = Map.new<str, str>()
+        let names: Vec<str> = ["top", "bottom", "left", "right"]
+        for name in names {
+            if take_option(mut rest, "--$name")? is .Some(v) { flags.insert(name.clone(), v) }
+        }
+        if rest.len() > 1 { fail invalid() }
+        for name in names {
+            let value = flags.get(name) ?? (rest.get_cloned(0) ?? "")
+            if value.is_empty() { continue }
+            sides.push(name.clone())
+            match name {
+                "top" => s.top = points(value, s.top)?
+                "bottom" => s.bottom = points(value, s.bottom)?
+                "left" => s.left = points(value, s.left)?
+                _ => s.right = points(value, s.right)?
+            }
+        }
+        if sides.is_empty() { fail invalid() }
+    } else {
+        if args.len() != 1 { fail invalid() }
+        let v = args[0]
+        match key {
+            "layout" => {
+                let layouts: Vec<str> = ["float", "master", "monocle", "dwindle"]
+                if !layouts.contains(v) { fail invalid() }
+                s.layout = v.clone()
+            }
+            "master-placement" => {
+                let order: Vec<str> = ["left", "top", "right", "bottom"]
+                if v == "next" || v == "prev" {
+                    for i in 0..4 {
+                        if order[i] == base.placement { s.placement = order[(i + (if v == "next" { 1 } else { 3 })) % 4].clone() }
+                    }
+                } else {
+                    if !order.contains(v) { fail invalid() }
+                    s.placement = v.clone()
+                }
+            }
+            "master-ratio" => s.master = ratio(v, s.master)?
+            "split-ratio" => s.split = ratio(v, s.split)?
+            "preserve-split" => {
+                if v != "on" && v != "off" { fail invalid() }
+                s.preserve = v == "on"
+            }
+            "gap" => s.gap = points(v, s.gap)?
+            _ => fail .Message("Unknown setting '$key'.")
+        }
+    }
+    Change { key: key.clone(), settings: move s, sides }
+}
+
+fn Change.apply(c: Change, mut s: Settings) {
+    match c.key {
+        "layout" => s.layout = c.settings.layout.clone()
+        "master-placement" => s.placement = c.settings.placement.clone()
+        "master-ratio" => s.master = c.settings.master
+        "split-ratio" => s.split = c.settings.split
+        "preserve-split" => s.preserve = c.settings.preserve
+        "gap" => s.gap = c.settings.gap
+        _ => {
+            if c.sides.contains("top") { s.top = c.settings.top }
+            if c.sides.contains("bottom") { s.bottom = c.settings.bottom }
+            if c.sides.contains("left") { s.left = c.settings.left }
+            if c.sides.contains("right") { s.right = c.settings.right }
+        }
+    }
+}

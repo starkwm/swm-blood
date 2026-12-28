@@ -1,0 +1,246 @@
+namespace swm
+
+@derive(Copy)
+struct Candidate { id: u32, frame: macos.Rect }
+
+fn nearest(origin: macos.Rect, direction: str, candidates: Vec<Candidate>) -> u32 fails { Error } {
+    let horizontal = direction == "left" || direction == "right"
+    if !horizontal && direction != "up" && direction != "down" { fail invalid() }
+    let best: u32 = 0
+    let aligned = false
+    let distance = 0.0
+    let offset = 0.0
+    for c in candidates {
+        let r = c.frame
+        let dx = r.x - origin.x + (r.width - origin.width) / 2.0
+        let dy = r.y - origin.y + (r.height - origin.height) / 2.0
+        let primary = match direction { "left" => -dx, "right" => dx, "up" => -dy, _ => dy }
+        if primary <= 0.0 { continue }
+        let cross = if horizontal { std.num.max(dy, -dy) } else { std.num.max(dx, -dx) }
+        let overlaps = if horizontal { r.y < origin.max_y() && origin.y < r.max_y() } else { r.x < origin.max_x() && origin.x < r.max_x() }
+        if best == 0 || (overlaps && !aligned) || (overlaps == aligned && (primary < distance ||
+            (primary == distance && (cross < offset || (cross == offset && c.id < best))))) {
+            best = c.id
+            aligned = overlaps
+            distance = primary
+            offset = cross
+        }
+    }
+    if best == 0 { fail .Message("No neighbour in that direction.") }
+    best
+}
+
+fn cycle(index: u64, count: u64, direction: str) -> u64 {
+    if direction == "next" { (index + 1) % count } else { (index + count - 1) % count }
+}
+
+fn Manager.target_display(m: Manager, current: u32, target: str) -> Display fails { Error } {
+    let candidates: Vec<Candidate> = []
+    for i in 0..m.displays.len() {
+        let d = m.displays[i]
+        if target == "${i + 1}" || (target == "first" && i == 0) || (target == "last" && i + 1 == m.displays.len())
+            || (target == "recent" && d.id == m.last_display) { return d.clone() }
+        if d.id == current && (target == "next" || target == "prev") { return m.displays[cycle(i, m.displays.len(), target)].clone() }
+        candidates.push(Candidate { id: d.id, frame: d.frame })
+    }
+    m.display(nearest(m.display(current)?.frame, target, candidates)?)?
+}
+
+fn Manager.select(m: Manager, target: str) -> Window fails { Error } {
+    if target.is_empty() { return m.window(m.focus)? }
+    if target == "recent" { return m.window(m.recent)? }
+    let id = number(target)?
+    if id > 4294967295 { fail invalid() }
+    m.window(id.to_u32())?
+}
+
+fn Manager.neighbour(m: Manager, w: Window, target: str, tiled_only: bool) -> Window fails { Error } {
+    let candidates: Vec<Candidate> = []
+    let ids: Vec<u32> = []
+    let i = m.space_index(w.space())?
+    let layout = m.spaces[i].layouts.get(w.display) ?? Layout {}
+    for leaf in layout.leaves { ids.push(leaf.id) }
+    if target == "master" {
+        if m.spaces[i].settings.layout != "master" || ids.is_empty() { fail .Message("No master window.") }
+        return m.window(ids[0])?
+    }
+    for other in m.windows {
+        if !other.visible || other.minimized { continue }
+        if tiled_only && !ids.contains(other.id) { continue }
+        candidates.push(Candidate { id: other.id, frame: other.frame })
+        if !tiled_only && !ids.contains(other.id) && other.display == w.display { ids.push(other.id) }
+    }
+    if target == "next" || target == "prev" {
+        for j in 0..ids.len() {
+            if ids[j] == w.id { return m.window(ids[cycle(j, ids.len(), target)])? }
+        }
+        fail .Message("Window is outside the layout.")
+    }
+    m.window(nearest(w.frame, target, candidates)?)?
+}
+
+fn Manager.edit_layout(mut m: Manager, w: Window, action: str, args: Vec<str>) fails { Error } {
+    let index = m.space_index(w.space())?
+    let s = m.spaces[index].settings.clone()
+    let l = m.spaces[index].layouts.get(w.display) ?? Layout {}
+    if !w.reason.is_empty() { fail .Message("Window is not tiled.") }
+    if action == "swap" {
+        if args.len() != 1 { fail invalid() }
+        let other = m.neighbour(w, args[0], true)?
+        for leaf in mut l.leaves {
+            if leaf.id == w.id { leaf.id = other.id }
+            else if leaf.id == other.id { leaf.id = w.id }
+        }
+    } else {
+        if s.layout != "dwindle" { fail .Message("Requires dwindle layout.") }
+        let .Some(path) = l.parent(w.id) else { fail .Message("No split.") }
+        let .Some(split) = l.branches.lookup(path) else { fail invalid() }
+        if action == "split-ratio" {
+            if args.len() != 1 { fail invalid() }
+            split.ratio = ratio(args[0], split.ratio)?
+        } else {
+            if !args.is_empty() { fail invalid() }
+            if action == "swap-split" { split.reversed = !split.reversed }
+            else {
+                if !s.preserve { fail .Message("Enable preserve-split first.") }
+                split.vertical = .Some(!(split.vertical ?? false))
+            }
+        }
+        l.branches.insert(path, split)
+    }
+    m.spaces[index].layouts.insert(w.display, l)
+}
+
+fn transfer(r: macos.Rect, src: macos.Rect, dst: macos.Rect) -> macos.Rect {
+    let width = std.num.min(r.width, dst.width)
+    let height = std.num.min(r.height, dst.height)
+    let x = if src.width > r.width { std.num.clamp((r.x - src.x) / (src.width - r.width), 0.0, 1.0) } else { 0.0 }
+    let y = if src.height > r.height { std.num.clamp((r.y - src.y) / (src.height - r.height), 0.0, 1.0) } else { 0.0 }
+    macos.Rect { x: dst.x + x * (dst.width - width), y: dst.y + y * (dst.height - height), width, height }
+}
+
+fn Manager.geometry(m: Manager, w: Window, action: str, move args: Vec<str>) -> macos.Rect fails { Error } {
+    if action == "move" {
+        if take_option(mut args, "--display")? is .Some(target) {
+            if !args.is_empty() { fail invalid() }
+            return transfer(w.frame, m.display(w.display)?.usable, m.target_display(w.display, target)?.usable)
+        }
+    }
+    if w.reason.is_empty() { fail .Message("window is tiled") }
+    let absolute = args.contains("--absolute")
+    let values: Vec<i64> = []
+    let seen = false
+    for arg in args {
+        if arg == "--absolute" {
+            if seen || action == "grid" { fail invalid() }
+            seen = true
+        } else { values.push(integer(arg)?) }
+    }
+    if action == "grid" {
+        let s = m.spaces[m.space_index(w.space())?].settings
+        return grid(s.inset(m.display(w.display)?.usable), s.gap.to_f64(), values)?
+    }
+    if values.len() != 2 { fail invalid() }
+    let r = w.frame
+    let x = values[0].to_f64()
+    let y = values[1].to_f64()
+    if action == "move" {
+        r.x = if absolute { x } else { r.x + x }
+        r.y = if absolute { y } else { r.y + y }
+    } else {
+        r.width = if absolute { x } else { r.width + x }
+        r.height = if absolute { y } else { r.height + y }
+    }
+    if !r.is_valid() { fail .Message("Width and height must be positive.") }
+    r
+}
+
+fn focus_window(w: Window) needs { macos.apps.Apps, macos.ax.Accessibility } fails { Error } {
+    if w.minimized { fail .Message("Window is minimized.") }
+    let _ = macos.apps.Apps.activate(w.pid)
+    if !macos.ax.Accessibility.raise_window(w.pid, w.id) { fail .Message("Cannot raise window.") }
+}
+
+fn contains_point(r: macos.Rect, p: macos.Point) -> bool {
+    p.x >= r.x && p.x < r.max_x() && p.y >= r.y && p.y < r.max_y()
+}
+
+fn Manager.focus_display(m: Manager, target: str) needs { Native, macos.system.Mac, macos.apps.Apps, macos.ax.Accessibility } fails { Error } {
+    let current = m.current_display()
+    let d = if target == "mouse" {
+        let p = cursor()
+        let id: u32 = 0
+        for screen in m.displays { if contains_point(screen.frame, p) { id = screen.id } }
+        m.display(id)?
+    } else { m.target_display(current, target)? }
+    if d.id == current { return }
+    for w in m.windows {
+        if w.visible && !w.minimized && w.display == d.id { focus_window(w)?; return }
+    }
+    warp(d.usable)?
+}
+
+fn Manager.command(mut m: Manager, action: str, move args: Vec<str>) needs { Native, macos.system.Mac, macos.apps.Apps, macos.ax.Accessibility } fails { Error } {
+    if action == "focus" || action == "warp" || action == "minimize" || action == "unminimize" {
+        if args.len() > 1 || (args.is_empty() && (action == "focus" || action == "unminimize")) { fail invalid() }
+        let target = args.get_cloned(0) ?? ""
+        let w = if action == "minimize" || action == "unminimize" || target == "recent" || target.is_empty() || (try number(target)) is .Ok(_) {
+            m.select(target)?
+        } else {
+            let start = m.focus
+            if action == "warp" {
+                let p = cursor()
+                for w in m.windows {
+                    if w.visible && contains_point(w.frame, p) { start = w.id; break }
+                }
+            }
+            m.neighbour(m.window(start)?, target, false)?
+        }
+        if action == "focus" { focus_window(w)? }
+        else if action == "warp" {
+            if !w.visible || w.minimized { fail .Message("Window is not visible.") }
+            let d = m.display(w.display)?
+            let x = std.num.max(d.frame.x, w.frame.x)
+            let y = std.num.max(d.frame.y, w.frame.y)
+            let visible = macos.Rect { x, y, width: std.num.min(d.frame.max_x(), w.frame.max_x()) - x, height: std.num.min(d.frame.max_y(), w.frame.max_y()) - y }
+            if !visible.is_valid() { fail .Message("Window is off screen.") }
+            let center = macos.Point { x: w.frame.x + w.frame.width / 2.0, y: w.frame.y + w.frame.height / 2.0 }
+            warp(if contains_point(d.frame, center) { w.frame } else { visible })?
+        } else { minimize(w, action == "minimize")? }
+        return
+    }
+    let selector = take_option(mut args, "--window")? ?? ""
+    let w = m.select(selector)?
+    match action {
+        "float" => {
+            if args.len() != 1 { fail invalid() }
+            let value = match args[0] {
+                "on" => true
+                "off" => false
+                "toggle" => !(m.manual.get(w.id) ?? (w.reason == "rule"))
+                _ => fail invalid()
+            }
+            m.manual.insert(w.id, value)
+        }
+        "swap" | "toggle-split" | "swap-split" | "split-ratio" => {
+            if action == "swap" && args.len() == 1 && (args[0] == "next" || args[0] == "prev") && !selector.is_empty() { fail invalid() }
+            if action == "swap" && w.reason == "float-layout" && args.len() == 1 {
+                if args[0] == "next" || args[0] == "prev" { fail .Message("Window is not tiled.") }
+                let other = m.neighbour(w, args[0], false)?
+                place(w, other.frame)?
+                place(other, w.frame)?
+            } else { m.edit_layout(w, action, args)? }
+        }
+        "move" | "resize" | "grid" => {
+            let transfer_display = args.contains("--display")
+            let base = w.clone()
+            if m.animations.get_view(w.id) is .Some(a) { base.frame = a.target }
+            let target = m.geometry(base, action, move args)?
+            if transfer_display {
+                let _ = m.animations.remove(w.id)
+                place(w, target)?
+            } else { m.arrange(w, target)? }
+        }
+        _ => fail invalid()
+    }
+}

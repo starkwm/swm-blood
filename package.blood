@@ -1,0 +1,64 @@
+/// `swm`: tiling window manager daemon for macOS, in pure Blood with no C sources.
+Package {
+    name: "swm"
+    src: "src"
+    entry: "swm.main"
+    ffi: Ffi {
+        symbols: [
+            "CGEventSourceButtonState",
+            "class_getInstanceMethod",
+            "method_getNumberOfArguments",
+            "method_copyReturnType",
+            "method_copyArgumentType",
+            "objc_msgSend",
+            "CGDisplayCreateUUIDFromDisplayID",
+            "CFUUIDCreateString",
+            "CGWarpMouseCursorPosition",
+            "kCFBooleanFalse",
+            "CGEventCreate",
+            "CGEventGetLocation",
+        ]
+    }
+    batches: [
+        Batch { name: "swm", include: ["src/*.blood"], exclude: ["src/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["src/*_tests.blood"] }
+    ]
+    deps: [
+        Dep { name: "regex", source: .Blood }
+        Dep {
+            name: "macos"
+            source: .Git {
+                url: "https://github.com/starkwm/stark-blood.git"
+                tag: "v0.4.0"
+                path: "pkg/macos"
+            }
+            allow_ffi: true
+            allow_callbacks: [
+                "stark_macos_app_changed",
+                "stark_macos_layout_changed",
+                "stark_macos_ready",
+                "stark_macos_tap",
+            ]
+        }
+        Dep {
+            name: "ipc"
+            source: .Git {
+                url: "https://github.com/starkwm/stark-blood.git"
+                tag: "v0.4.0"
+                path: "pkg/ipc"
+            }
+            caps: [.Clock, .Fs, .Net]
+            allow_ffi: true
+        }
+        Dep {
+            name: "skylight"
+            source: .Git {
+                url: "https://github.com/starkwm/stark-blood.git"
+                tag: "v0.4.0"
+                path: "pkg/skylight"
+            }
+            allow_ffi: true
+        }
+    ]
+    toolchain: "0.0.22"
+}

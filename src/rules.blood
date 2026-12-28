@@ -1,0 +1,197 @@
+namespace swm
+
+struct Rule {
+    properties: Map<str, str> = Map.new()
+    app: Option<regex.Matcher> = .None
+    title: Option<regex.Matcher> = .None
+}
+
+fn management(rules: Vec<Rule>, w: Window) -> Option<bool> {
+    let result: Option<bool> = .None
+    for rule in rules {
+        if rule.matches(w) && rule.properties.lookup("manage") is .Some(value) { result = .Some(value == "on") }
+    }
+    result
+}
+
+fn Rule.matches(r: Rule, w: Window) -> bool {
+    for key in r.properties.keys_view() {
+        let inverted = key.ends_with("!")
+        if key == "bundle-id" || key == "bundle-id!" {
+            if w.bundle.is_empty() || (r.properties.lookup(key) == .Some(w.bundle.clone())) == inverted { return false }
+        }
+    }
+    if r.app is .Some(a) {
+        if w.app.is_empty() || regex.is_match(a, w.app) == r.properties.contains("app!") { return false }
+    }
+    if r.title is .Some(t) {
+        if w.title.is_empty() || regex.is_match(t, w.title) == r.properties.contains("title!") { return false }
+    }
+    true
+}
+
+fn Rule.parse(args: Vec<str>) -> Rule fails { Error } {
+    let rule = Rule {}
+    for arg in args {
+        let eq = arg.find("=") ?? 0
+        if eq == 0 || eq + 1 >= arg.len() { fail invalid() }
+        let key = arg[0..eq].clone()
+        let value = arg[eq + 1..arg.len()].clone()
+        let name = if key.ends_with("!") { key[0..key.len() - 1].clone() } else { key.clone() }
+        if rule.properties.contains(name) || rule.properties.contains("$name!") { fail .Message("Duplicate property '$name'.") }
+        match key {
+            "app" | "app!" | "title" | "title!" => {
+                let pattern = try { regex.Matcher.compile(value, regex.CompileOptions {})? } catch { _ => fail .Message("Invalid pattern '$value'.") }
+                if name == "app" { rule.app = .Some(move pattern) } else { rule.title = .Some(move pattern) }
+            }
+            "bundle-id" | "bundle-id!" => {}
+            "grid" => validate_grid(value)?
+            "space" => { let _ = number(value)? }
+            "display" => if !valid_uuid(value) { let _ = number(value)? }
+            "manage" => if value != "on" && value != "off" { fail invalid() }
+            "label" => if (try integer(value)) is .Ok(_) { fail invalid() }
+            _ => fail .Message("Unsupported rule property '$key'.")
+        }
+        rule.properties.insert(key, value)
+    }
+    if rule.properties.contains("space") && rule.properties.contains("display") { fail invalid() }
+    if !rule.properties.contains("manage") && !rule.properties.contains("space") &&
+        !rule.properties.contains("display") && !rule.properties.contains("grid") { fail .Message("Expected a rule action.") }
+    rule
+}
+
+fn Manager.rule(mut m: Manager, action: str, args: Vec<str>) -> str fails { Error } {
+    match action {
+        "add" => {
+            let rule = Rule.parse(args)?
+            if rule.properties.lookup("label") is .Some(label) {
+                for existing in m.rules {
+                    if existing.properties.lookup("label") == .Some(label.clone()) { fail .Message("Duplicate label.") }
+                }
+            }
+            m.rules.push(move rule)
+        }
+        "remove" => {
+            if args.len() != 1 { fail invalid() }
+            let kept: Vec<Rule> = []
+            for i in 0..m.rules.len() {
+                if args[0] != "${i + 1}" && m.rules[i].properties.lookup("label") != .Some(args[0].clone()) {
+                    kept.push(m.rules[i].clone())
+                }
+            }
+            if kept.len() == m.rules.len() { fail .Message("Rule not found.") }
+            m.rules = move kept
+        }
+        "clear" => {
+            if !args.is_empty() { fail invalid() }
+            m.rules.clear()
+        }
+        "list" => {
+            if !args.is_empty() { fail invalid() }
+            let rows: Vec<str> = []
+            for i in 0..m.rules.len() {
+                let json = std.json.encode(m.rules[i].properties)
+                rows.push("{\"index\":${i + 1},\"rule\":$json}")
+            }
+            return "[${std.text.join(rows, ",")}]"
+        }
+        _ => fail invalid()
+    }
+    ""
+}
+
+struct Placement {
+    display: str = ""
+    space: str = ""
+    grid_spec: str = ""
+}
+
+fn placement(rules: Vec<Rule>, w: Window) -> Placement {
+    let result = Placement {}
+    for r in rules {
+        if !r.matches(w) { continue }
+        if r.properties.lookup("display") is .Some(v) {
+            result.display = v.clone()
+            result.space = ""
+        }
+        if r.properties.lookup("space") is .Some(v) {
+            result.space = v.clone()
+            result.display = ""
+        }
+        if r.properties.lookup("grid") is .Some(v) { result.grid_spec = v.clone() }
+    }
+    result
+}
+
+priv fn valid_uuid(text: str) -> bool {
+    if text.len() != 36 { return false }
+    for i in 0..36 {
+        let c = text.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if c != '-' { return false }
+        } else if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) { return false }
+    }
+    true
+}
+
+priv fn validate_grid(text: str) fails { Error } {
+    let parts = text.split(":")
+    if parts.len() != 6 { fail invalid() }
+    for i in 0..parts.len() {
+        let n = integer(parts[i])?
+        if i < 2 && n < 1 { fail invalid() }
+    }
+}
+
+// Keep a receipt per action so a later manual move survives the next desktop scan.
+fn Manager.apply_placements(mut m: Manager) needs { std.sys.Stdio, Bridge, macos.system.Mac, skylight.spaces.Spaces } {
+    let completed = Map.new<u32, Placement>()
+    for i in 0..m.windows.len() {
+        let w = m.windows[i].clone()
+        let desired = placement(m.rules, w)
+        let done = m.placed.get(w.id) ?? Placement {}
+        if desired.display.is_empty() && desired.space.is_empty() && desired.grid_spec.is_empty() { continue }
+        if w.visible && !w.minimized && !w.fullscreen {
+            if desired.display != done.display || desired.space != done.space {
+                let ready = true
+                if !desired.space.is_empty() {
+                    if (try m.destination(w, desired.space)) is .Ok(id) {
+                        if (try move_space(w, id)) is .Err(e) {
+                            std.sys.Stdio.eprintln("swm: rule for ${w.id}: ${e.message()}")
+                        } else if w.space() != id { m.windows[i].visible = false }
+                    } else { ready = false }
+                } else if !desired.display.is_empty() {
+                    ready = false
+                    for j in 0..m.displays.len() {
+                        let d = m.displays[j]
+                        if desired.display != "${j + 1}" && desired.display != d.uuid { continue }
+                        ready = true
+                        if d.id != w.display {
+                            if (try m.display(w.display)) is .Ok(src) {
+                                if (try place(w, transfer(w.frame, src.usable, d.usable))) is .Err(e) {
+                                    std.sys.Stdio.eprintln("swm: rule for ${w.id}: ${e.message()}")
+                                } else { m.windows[i].visible = false }
+                            }
+                        }
+                    }
+                }
+                if ready {
+                    done.display = desired.display.clone()
+                    done.space = desired.space.clone()
+                    done.grid_spec = ""
+                }
+            }
+            if done.display == desired.display && done.space == desired.space && m.windows[i].visible &&
+                done.grid_spec != desired.grid_spec && !w.reason.is_empty() && w.resizable {
+                if !desired.grid_spec.is_empty() {
+                    if (try m.geometry(w, "grid", desired.grid_spec.split(":"))) is .Ok(frame) {
+                        if (try place(w, frame)) is .Ok(_) { m.windows[i].frame = frame }
+                    }
+                }
+                done.grid_spec = desired.grid_spec.clone()
+            }
+        }
+        completed.insert(w.id, done)
+    }
+    m.placed = move completed
+}

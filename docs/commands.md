@@ -1,0 +1,78 @@
+# Commands
+
+Run the daemon with `swm [start] [-c PATH] [--log-level debug|info|warn|error]`. The examples assume the Blood binary is first on PATH.
+
+## Queries
+
+```fish
+swm query displays
+swm query spaces --display 1
+swm query windows --space 2
+swm query window 123
+swm query display
+swm query space
+```
+
+Singular queries default to the focused object and accept an optional one-based display or Space index, or a window ID. Plural queries accept one of `--display INDEX`, `--space INDEX` or `--window ID`. Selecting a single object returns JSON null if missing. An empty collection returns an empty array. Use indexes for commands even when the JSON includes native IDs.
+
+## Settings
+
+Omit a setting's value to print it. Global changes replace that setting on existing Spaces and set the default for new ones. Add `--space current` or `--space INDEX` to limit a change or read to one Space.
+
+| Setting | Values |
+| --- | --- |
+| layout | float, master, monocle, dwindle |
+| master-placement | left, top, right, bottom, next, prev |
+| master-ratio, split-ratio | 0.1 to 0.9 |
+| preserve-split | on, off |
+| gap | points |
+| padding | points and/or --top, --bottom, --left, --right with a value each |
+
+Signed values adjust the previous value. For example, `swm config gap +2` increases the gap and `swm config padding 8 --left +4` adds four to the previous left inset while setting the other three to eight.
+
+Three settings are global only. `focus-follows-mouse` accepts off, autofocus or autoraise. `animation-duration` accepts 0 to 1 second. `animation-easing` accepts linear, ease-out-quad, ease-out-cubic, ease-out-circ or ease-in-out-quad. Reduce Motion disables new animations.
+
+## Windows and displays
+
+```fish
+swm window focus next
+swm window warp recent
+swm window minimize
+swm window unminimize 123
+swm window float on
+swm window move --absolute 40 60
+swm window resize -20 0
+swm window grid 2 1 1 0 1 1
+swm window move --display next
+swm window move --space 2
+swm display focus prev
+swm space activate 2
+```
+
+Focus by ID, recent, master, next, prev, left, right, up or down. Warp moves the pointer. Minimize and unminimize accept a window ID or recent. Display focus accepts an index, first, last, next, prev, recent, mouse or a direction.
+
+Move, resize, grid and tiling commands default to the focused window. Use `--window ID` or `--window recent` for another window. Coordinate moves, resizes and grids require a floating window. Grid arguments are columns, rows, zero-based x and y, then width and height in cells. Display and Space transfers accept an index, next or prev. Activation requires normal desktop Spaces on the target display.
+
+```fish
+swm window float off
+swm window swap master
+swm window swap left
+swm window swap next
+swm window split-ratio +0.05
+swm window swap-split
+swm window toggle-split
+```
+
+Cycle swaps use the focused tiled window. Split commands affect the nearest dwindle split. Enable preserve-split before toggling its direction.
+
+## Rules
+
+```fish
+swm rule add label=finder app='^Finder$' manage=off display=1 grid=2:1:1:0:1:1
+swm rule add label=chat bundle-id=com.tinyspeck.slackmacgap space=2
+swm rule list
+swm rule remove finder
+swm rule clear
+```
+
+Filters are app and title regular expressions and exact bundle-id matches. Use `!=` to invert a filter. All filters must match. Later matching actions override earlier ones independently. A rule can choose a display or a Space. Grid placement waits for a floating, resizable window. A manual float setting takes precedence over management rules. Remove by label or one-based index.

@@ -1,0 +1,117 @@
+namespace swm
+
+const USAGE: str = """
+swm-blood — experimental macOS tiling window manager
+
+swm [start] [-c|--config PATH] [--log-level debug|info|warn|error]
+swm reload [-c|--config PATH]
+swm query display|space|window [INDEX-OR-ID]
+swm query displays|spaces|windows [--display INDEX|--space INDEX|--window ID]
+swm config SETTING [--space current|INDEX] [VALUE]
+    animation-duration, animation-easing, focus-follows-mouse off|autofocus|autoraise
+    layout float|master|monocle|dwindle, gap, padding, master-ratio,
+    master-placement left|top|right|bottom|next|prev, split-ratio, preserve-split on|off
+swm rule add [label=NAME] [app=REGEX] [bundle-id=ID] [title=REGEX] ACTION...
+    manage=on|off, display=INDEX|UUID, space=INDEX, grid=C:R:X:Y:W:H
+swm rule list|clear|remove LABEL-OR-INDEX
+swm display focus TARGET
+swm space activate INDEX
+swm window focus|warp|minimize|unminimize [TARGET]
+swm window move|resize [--window ID|recent] [--absolute] X Y
+swm window move [--window ID|recent] --display INDEX|next|prev
+swm window move [--window ID|recent] --space INDEX|next|prev
+swm window grid [--window ID|recent] COLUMNS ROWS X Y WIDTH HEIGHT
+swm window float|swap|split-ratio|toggle-split|swap-split [--window ID|recent] [VALUE]
+"""
+
+fn Error.message(e: Error) -> str {
+    match e { .Message(text) => text.clone() }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, macos.Live, Bridge, Native, ipc.Live, skylight.Live } {
+        let output = try { run(std.os.args())? } catch {
+            e => {
+                std.sys.Stdio.eprintln("swm: ${e.message()}")
+                return 1
+            }
+        }
+        if !output.is_empty() {
+            if (try std.sys.Stdio.write_out("$output\n")) is .Err(_) { return 1 }
+        }
+        0
+    }
+}
+
+fn send(path: str, cmd: str, args: Vec<str>) -> str needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error } {
+    let client = try {
+        ipc.client.Client.connect_with(ipc.client.Options { path: path.clone(), service_name: "swm" })?
+    } catch { e => fail .Message(e.message()) }
+    defer ipc.client.Client.close(move client)
+    let token: Option<std.json.Value> = if std.sys.Env.var("SWM_RELOAD_TOKEN") is .Some(v) { .Some(.Str { value: v }) } else { .None }
+    let request = ipc.message.ControlRequest { value: token, command: cmd.clone(), arguments: args.clone() }
+    try { client.send_request(request)? } catch { e => fail .Message(e.message()) }
+    let response = try { client.receive_response()? } catch { e => fail .Message(e.message()) }
+    if !response.ok { fail .Message(response.error ?? "Command failed.") }
+    if response.value is .Some(.Str { value }) { return value.clone() }
+    ""
+}
+
+fn run(args: Vec<str>) -> str needs {
+    Bridge, Native, macos.system.Mac, macos.loop.MainLoop, macos.ax.Accessibility, macos.apps.Apps,
+    macos.windows.Windows, skylight.spaces.Spaces, ipc.service.ControlSocket,
+    std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll,
+    std.sys.Signals, std.sys.Process, std.sys.Stdio,
+} fails { Error } {
+    if args.contains("--help") || args.contains("-h") || args.get_cloned(0) == .Some("help") { return USAGE.clone() }
+    if args.get_cloned(0) == .Some("--version") { return "swm-blood 0.1.0-dev" }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() { fail .Message("HOME is unset.") }
+    let socket = std.path.join(home, ".config/swm-blood/control.sock")
+    let cmd = args.get_cloned(0) ?? "start"
+    if cmd == "start" || cmd == "reload" || cmd == "-c" || cmd == "--config" || cmd == "--log-level" {
+        let start: u64 = if !args.is_empty() && (cmd == "start" || cmd == "reload") { 1 } else { 0 }
+        let rest = args.slice(start, args.len())
+        let level = if cmd == "reload" { "info" } else { take_option(mut rest, "--log-level")? ?? "info" }
+        let levels: Vec<str> = ["debug", "info", "warn", "error"]
+        if !levels.contains(level) { fail invalid() }
+        let explicit = !rest.is_empty()
+        if explicit && (rest.len() != 2 || (rest[0] != "-c" && rest[0] != "--config")) { fail invalid() }
+        let config = rest.get_cloned(1) ?? std.path.join(home, ".config/swm/swmrc")
+        let exists = try { std.sys.Fs.exists(config)? } catch { _ => fail .Message("Cannot inspect $config.") }
+        if !exists && (explicit || cmd == "reload") { fail .Message("Configuration not found: $config") }
+        if cmd == "reload" {
+            let token = "${std.sys.Process.pid()}"
+            let cmdline = script(config)?
+            cmdline.args[0] = "SWM_RELOAD_TOKEN=$token"
+            let _ = send(socket, "reload", ["begin", token.clone()])?
+            let completed = try std.sys.Process.run_status(cmdline)
+            let ok = match completed { .Ok(out) => out.status == .Code { code: 0 }, .Err(_) => false }
+            let _ = send(socket, "reload", [if ok { "commit" } else { "rollback" }, token])?
+            if !ok { fail .Message("Configuration failed.") }
+        } else {
+            serve(socket, if exists { config.clone() } else { "" }, level)?
+        }
+        return ""
+    }
+    let domains: Vec<str> = ["config", "rule", "display", "window", "query", "space"]
+    if !domains.contains(cmd) || args.len() < 2 { fail invalid() }
+    let result = send(socket, cmd, args.slice(1, args.len()))?
+    if std.sys.Stdio.is_tty(1) && (cmd == "query" || (cmd == "rule" && args[1] == "list")) {
+        return std.json.format_pretty(result) ?? result.clone()
+    }
+    result
+}
+
+// Put this executable first so an installed Swift swm cannot receive the script's commands.
+fn script(path: str) -> std.sys.Command needs { std.sys.Process, std.sys.Env } fails { Error } {
+    let exe = try { std.sys.Process.self_path()? } catch { _ => fail .Message("Cannot locate swm.") }
+    let dir = std.path.parent(exe) ?? "."
+    let search = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+    let cmd = std.sys.command("/usr/bin/env")
+    let file = if path.starts_with("/") { path.clone() } else { "./$path" }
+    cmd.args = ["SWM_RELOAD_TOKEN=", "PATH=$dir:$search", "/bin/sh", "-c", r#"if [ -x "$1" ]; then exec "$1"; else exec /bin/sh "$1"; fi"#, "swm", file]
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    cmd
+}

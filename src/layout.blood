@@ -1,0 +1,167 @@
+namespace swm
+
+struct Settings {
+    layout: str = "float"
+    placement: str = "left"
+    master: f64 = 0.5
+    split: f64 = 0.5
+    preserve: bool = false
+    gap: i64 = 0
+    top: i64 = 0
+    bottom: i64 = 0
+    left: i64 = 0
+    right: i64 = 0
+}
+
+fn Settings.inset(s: Settings, r: macos.Rect) -> macos.Rect {
+    macos.Rect {
+        x: r.x + s.left.to_f64()
+        y: r.y + s.top.to_f64()
+        width: r.width - s.left.to_f64() - s.right.to_f64()
+        height: r.height - s.top.to_f64() - s.bottom.to_f64()
+    }
+}
+
+fn grid(r: macos.Rect, gap: f64, v: [i64]) -> macos.Rect fails { Error } {
+    if v.len() != 6 || v[0] < 1 || v[1] < 1 { fail .Message("Expected columns rows x y width height.") }
+    let x = std.num.clamp(v[2], 0, v[0] - 1)
+    let y = std.num.clamp(v[3], 0, v[1] - 1)
+    let w = std.num.clamp(v[4], 1, v[0] - x)
+    let h = std.num.clamp(v[5], 1, v[1] - y)
+    let dx = (r.width + gap) / v[0].to_f64()
+    let dy = (r.height + gap) / v[1].to_f64()
+    if (w != v[0] && dx <= gap) || (h != v[1] && dy <= gap) { fail .Message("Grid does not fit.") }
+    macos.Rect { x: r.x + dx * x.to_f64(), y: r.y + dy * y.to_f64(), width: dx * w.to_f64() - gap, height: dy * h.to_f64() - gap }
+}
+
+@derive(Copy)
+struct Split {
+    ratio: f64
+    vertical: Option<bool> = .None
+    reversed: bool = false
+}
+
+// A path names a node in the split tree. Leaves retain insertion order for master and cycling.
+struct Leaf { id: u32, path: str }
+struct Layout {
+    leaves: Vec<Leaf> = []
+    branches: Map<str, Split> = Map.new()
+}
+
+fn Layout.parent(l: Layout, id: u32) -> Option<str> {
+    for leaf in l.leaves {
+        if leaf.id == id && !leaf.path.is_empty() { return .Some(leaf.path[0..leaf.path.len() - 1].clone()) }
+    }
+    .None
+}
+
+fn Layout.sync(mut l: Layout, ids: Vec<u32>, focus: u32, ratio: f64) {
+    let removed: Vec<u32> = []
+    for leaf in l.leaves {
+        if !ids.contains(leaf.id) { removed.push(leaf.id) }
+    }
+    for id in removed {
+        let parent = l.parent(id) ?? ""
+        let depth = parent.len()
+        let kept: Vec<Leaf> = []
+        for leaf in l.leaves {
+            if leaf.id == id { continue }
+            let path = collapse(leaf.path, parent, depth)
+            kept.push(Leaf { id: leaf.id, path })
+        }
+        l.leaves = move kept
+        let next = Map.new<str, Split>()
+        for key in l.branches.keys_view() {
+            if key != parent {
+                next.insert(collapse(key, parent, depth), (l.branches.get(key) ?? Split { ratio: 0.5 }))
+            }
+        }
+        l.branches = move next
+    }
+    for id in ids {
+        let found = false
+        let index: u64 = 0
+        for i in 0..l.leaves.len() {
+            if l.leaves[i].id == id { found = true }
+            if i == 0 || l.leaves[index].id != focus { index = i }
+        }
+        if found { continue }
+        let path = ""
+        if !l.leaves.is_empty() {
+            path = l.leaves[index].path.clone()
+            l.branches.insert(path.clone(), Split { ratio })
+            l.leaves[index].path.push("0")
+            path.push("1")
+        }
+        l.leaves.push(Leaf { id, path })
+    }
+}
+
+priv fn collapse(path: str, parent: str, depth: u64) -> str {
+    if path.starts_with(parent) && path.len() > depth { "$parent${path[depth + 1..path.len()]}" } else { path.clone() }
+}
+
+fn Layout.frames(mut l: Layout, screen: macos.Rect, s: Settings) -> Map<u32, macos.Rect> {
+    let result = Map.new<u32, macos.Rect>()
+    let n = l.leaves.len()
+    let bounds = s.inset(screen)
+    let gap = s.gap.to_f64()
+    if s.layout == "float" || !bounds.is_valid() { return result }
+    for i in 0..n {
+        let leaf = l.leaves[i]
+        let r = bounds
+        if s.layout == "master" && n > 1 {
+            let vertical = s.placement == "left" || s.placement == "right"
+            let first = s.placement == "left" || s.placement == "top"
+            let ratio = if first { s.master } else { 1.0 - s.master }
+            r = partition(r, vertical, ratio, gap, (i == 0) == first)
+            if i > 0 {
+                let length = if vertical { r.height } else { r.width }
+                let available = length - gap * (n - 2).to_f64()
+                let start = rounded(available * (i - 1).to_f64() / (n - 1).to_f64())
+                let end = rounded(available * i.to_f64() / (n - 1).to_f64())
+                let offset = start + gap * (i - 1).to_f64()
+                if vertical {
+                    r.y += offset
+                    r.height = end - start
+                } else {
+                    r.x += offset
+                    r.width = end - start
+                }
+            }
+        } else if s.layout == "dwindle" {
+            for j in 0..leaf.path.len() {
+                let path = leaf.path[0..j].clone()
+                let split = (l.branches.get(path) ?? Split { ratio: 0.5 })
+                let vertical = split.vertical ?? (r.width >= r.height)
+                if s.preserve && split.vertical.is_none() {
+                    split.vertical = .Some(vertical)
+                    l.branches.insert(path, split)
+                }
+                r = partition(r, vertical, split.ratio, gap, (leaf.path.byte(j) == '0') != split.reversed)
+                if !r.is_valid() { return Map.new() }
+            }
+        }
+        if !r.is_valid() { return Map.new() }
+        result.insert(leaf.id, r)
+    }
+    result
+}
+
+priv fn rounded(n: f64) -> f64 { (n + 0.5).to_i64().to_f64() }
+
+priv fn partition(bounds: macos.Rect, vertical: bool, ratio: f64, gap: f64, first: bool) -> macos.Rect {
+    let r = bounds
+    let length = if vertical { r.width } else { r.height }
+    let cut = rounded((length - gap) * ratio)
+    let offset = if first { 0.0 } else { cut + gap }
+    let size = if first { cut } else { length - offset }
+    if vertical {
+        r.x += offset
+        r.width = size
+    } else {
+        r.y += offset
+        r.height = size
+    }
+    r
+}

@@ -1,0 +1,113 @@
+namespace swm
+
+struct Motion {
+    duration: f64 = 0.0
+    curve: str = "ease-out-quad"
+    follow: str = "off"
+}
+
+fn Motion.configure(mut motion: Motion, key: str, args: Vec<str>) -> str fails { Error } {
+    if args.is_empty() {
+        return match key {
+            "animation-duration" => "${motion.duration}"
+            "animation-easing" => motion.curve.clone()
+            _ => motion.follow.clone()
+        }
+    }
+    if args.len() != 1 { fail invalid() }
+    let v = args[0]
+    match key {
+        "animation-duration" => {
+            let seconds = std.num.parse_f64(v) ?? -1.0
+            if !(seconds >= 0.0 && seconds <= 1.0) { fail .Message("Duration must be between 0 and 1.") }
+            motion.duration = seconds
+        }
+        "animation-easing" => {
+            let curves: Vec<str> = ["linear", "ease-out-quad", "ease-out-cubic", "ease-out-circ", "ease-in-out-quad"]
+            if !curves.contains(v) { fail invalid() }
+            motion.curve = v.clone()
+        }
+        _ => {
+            if v != "off" && v != "autofocus" && v != "autoraise" { fail invalid() }
+            motion.follow = v.clone()
+        }
+    }
+    ""
+}
+
+struct Animation {
+    start: u64
+    duration: u64
+    curve: str
+    window: Window
+    target: macos.Rect
+}
+
+fn Animation.frame(a: Animation, now: u64) -> macos.Rect {
+    if now >= a.start + a.duration { return a.target }
+    let t = (now - a.start).to_f64() / a.duration.to_f64()
+    let u = 1.0 - t
+    let f = match a.curve {
+        "ease-out-quad" => 1.0 - u * u
+        "ease-out-cubic" => 1.0 - u * u * u
+        "ease-out-circ" => std.f64.sqrt(1.0 - u * u)
+        "ease-in-out-quad" => if t < 0.5 { 2.0 * t * t } else { 1.0 - 2.0 * u * u }
+        _ => t
+    }
+    let r = a.window.frame
+    macos.Rect {
+        x: r.x + (a.target.x - r.x) * f
+        y: r.y + (a.target.y - r.y) * f
+        width: r.width + (a.target.width - r.width) * f
+        height: r.height + (a.target.height - r.height) * f
+    }
+}
+
+fn Manager.arrange(mut m: Manager, w: Window, target: macos.Rect) needs { macos.system.Mac } fails { Error } {
+    if m.motion.duration == 0.0 || reduce_motion() {
+        let _ = m.animations.remove(w.id)
+        place(w, target)?
+        return
+    }
+    if m.animations.get_view(w.id) is .Some(a) {
+        if a.target == target { return }
+    }
+    m.animations.insert(w.id, Animation {
+        start: macos.system.uptime_ns(), duration: (m.motion.duration * 1000000000.0).to_u64()
+        curve: m.motion.curve.clone(), window: w.clone(), target
+    })
+}
+
+fn Manager.tick(mut m: Manager) needs { macos.system.Mac } {
+    let now = macos.system.uptime_ns()
+    let finished: Vec<u32> = []
+    for id in m.animations.keys_view() {
+        let .Some(a) = m.animations.get_view(id) else { continue }
+        let r = if m.motion.duration == 0.0 { a.target } else { a.frame(now) }
+        let .Ok(live) = try m.window(id) else { finished.push(id); continue }
+        if live.minimized || live.fullscreen || !live.visible || live.pid != a.window.pid ||
+            (try place(a.window, r)) is .Err(_) || r == a.target { finished.push(id) }
+    }
+    for id in finished { let _ = m.animations.remove(id) }
+}
+
+priv fn reduce_motion() -> bool needs { macos.system.Mac } {
+    let pool = macos.system.Mac.pool_push()
+    defer macos.system.Mac.pool_pop(pool)
+    let workspace = macos.system.Mac.send(macos.system.Mac.class(c"NSWorkspace"), macos.system.Mac.selector(c"sharedWorkspace"))
+    macos.system.Mac.send(workspace, macos.system.Mac.selector(c"accessibilityDisplayShouldReduceMotion")) != 0
+}
+
+fn Manager.follow_pointer(mut m: Manager) needs { std.sys.Stdio, macos.system.Mac, Native, macos.apps.Apps, macos.ax.Accessibility } {
+    if m.motion.follow == "off" { return }
+    let p = cursor()
+    if m.pointer == .Some(p) { return }
+    m.pointer = .Some(p)
+    for w in m.windows {
+        if !w.visible || !contains_point(w.frame, p) { continue }
+        if w.id == m.focus { return }
+        let result = if m.motion.follow == "autoraise" { try focus_window(w) } else { try focus_without_raise(w) }
+        if result is .Err(e) { std.sys.Stdio.eprintln("swm: ${e.message()}") }
+        return
+    }
+}

@@ -1,0 +1,282 @@
+namespace swm
+
+extern service Native {
+    fn uuid(display: u32) -> u64 = "CGDisplayCreateUUIDFromDisplayID"
+    fn uuid_text(allocator: u64, uuid: u64) -> u64 = "CFUUIDCreateString"
+    fn rect(object: u64, selector: u64) -> macos.system.CRect = "objc_msgSend"
+    fn warp(move point: macos.system.CPoint) -> i32 = "CGWarpMouseCursorPosition"
+    fn pressed(state: i32, button: u32) -> u8 = "CGEventSourceButtonState"
+    fn event(source: u64) -> u64 = "CGEventCreate"
+    fn location(event: u64) -> macos.system.CPoint = "CGEventGetLocation"
+    @c_symbol("kCFBooleanFalse")
+    fn false_symbol() -> std.ffi.Ptr<u64>
+}
+
+fn cursor() -> macos.Point needs { Native, macos.system.Mac } {
+    let event = Native.event(0)
+    if event == 0 { return macos.Point { x: 0.0, y: 0.0 } }
+    defer macos.system.Mac.release(event)
+    let p = Native.location(event)
+    macos.Point { x: p.x, y: p.y }
+}
+
+fn warp(r: macos.Rect) needs { Native } fails { Error } {
+    if Native.warp(macos.system.CPoint { x: r.x + r.width / 2.0, y: r.y + r.height / 2.0 }) != 0 {
+        fail .Message("Could not move cursor.")
+    }
+}
+
+priv fn display_uuid(id: u32) -> str needs { Native, macos.system.Mac } {
+    let uuid = Native.uuid(id)
+    if uuid == 0 { return "" }
+    defer macos.system.Mac.release(uuid)
+    let value = Native.uuid_text(0, uuid)
+    if value == 0 { return "" }
+    defer macos.system.Mac.release(value)
+    macos.system.text_of(value) ?? ""
+}
+
+priv fn displays() -> Vec<Display> needs { Native, macos.system.Mac } {
+    let result: Vec<Display> = []
+    let screens = macos.system.Mac.send(macos.system.Mac.class(c"NSScreen"), macos.system.Mac.selector(c"screens"))
+    let key = macos.system.ns_string(c"NSScreenNumber")
+    let count = macos.system.Mac.send(screens, macos.system.Mac.selector(c"count"))
+    let height = 0.0
+    for i in 0..count {
+        let screen = macos.system.Mac.send_word(screens, macos.system.Mac.selector(c"objectAtIndex:"), i)
+        let desc = macos.system.Mac.send(screen, macos.system.Mac.selector(c"deviceDescription"))
+        let num = macos.system.Mac.send_word(desc, macos.system.Mac.selector(c"objectForKey:"), key)
+        let id = macos.system.Mac.send(num, macos.system.Mac.selector(c"unsignedIntValue")).to_u32()
+        let full = macos.system.Mac.display_bounds(id)
+        if i == 0 { height = full.height }
+        let visible = Native.rect(screen, macos.system.Mac.selector(c"visibleFrame"))
+        let usable = macos.Rect { x: visible.x, y: height - visible.y - visible.height, width: visible.width, height: visible.height }
+        let frame = macos.Rect { x: full.x, y: full.y, width: full.width, height: full.height }
+        result.push(Display { id, uuid: display_uuid(id), frame, usable })
+    }
+    result.sort_by { a, b =>
+        if a.frame.x == b.frame.x { a.frame.y.cmp(b.frame.y) } else { a.frame.x.cmp(b.frame.x) }
+    }
+    result
+}
+
+fn overlap(a: macos.Rect, b: macos.Rect) -> f64 {
+    if !a.intersects(b) { return 0.0 }
+    (std.num.min(a.max_x(), b.max_x()) - std.num.max(a.x, b.x)) *
+        (std.num.min(a.max_y(), b.max_y()) - std.num.max(a.y, b.y))
+}
+
+priv fn owner(screens: Vec<Display>, r: macos.Rect) -> u32 {
+    let id: u32 = 0
+    let best = 0.0
+    for screen in screens {
+        let area = overlap(screen.frame, r)
+        if area > best {
+            best = area
+            id = screen.id
+        }
+    }
+    id
+}
+
+// AX copy calls return retained CoreFoundation objects. Zero means absent or unavailable.
+priv fn attribute(element: u64, key: str) -> u64 needs { macos.system.Mac } {
+    let name = macos.system.cf_string(key)
+    if name == 0 { return 0 }
+    defer macos.system.Mac.release(name)
+    let value: u64 = 0
+    if macos.system.Mac.ax_copy_attribute(element, name, mut value) != 0 { return 0 }
+    value
+}
+
+priv fn text_attribute(element: u64, key: str) -> str needs { macos.system.Mac } {
+    let value = attribute(element, key)
+    if value == 0 { return "" }
+    defer macos.system.Mac.release(value)
+    if macos.system.Mac.type_id(value) != macos.system.Mac.string_type_id() { return "" }
+    macos.system.text_of(value) ?? ""
+}
+
+priv fn flag(element: u64, key: str) -> bool needs { macos.system.Mac } {
+    let value = attribute(element, key)
+    if value == 0 { return false }
+    defer macos.system.Mac.release(value)
+    macos.system.Mac.type_id(value) == macos.system.Mac.boolean_type_id() && macos.system.Mac.boolean_value(value) != 0
+}
+
+priv fn is_dialog(element: u64) -> bool needs { macos.system.Mac } {
+    if flag(element, "AXModal") { return true }
+    let close = attribute(element, "AXCloseButton")
+    if close == 0 { return false }
+    defer macos.system.Mac.release(close)
+    let full = attribute(element, "AXFullScreenButton")
+    if full == 0 { return true }
+    defer macos.system.Mac.release(full)
+    macos.system.Mac.type_id(full) != macos.system.Mac.ax_element_type_id() || !flag(full, "AXEnabled")
+}
+
+priv fn settable(element: u64, key: str) -> bool needs { macos.system.Mac } {
+    let name = macos.system.cf_string(key)
+    if name == 0 { return false }
+    defer macos.system.Mac.release(name)
+    let value: u8 = 0
+    macos.system.Mac.ax_is_settable(element, name, mut value) == 0 && value != 0
+}
+
+priv fn elements(pid: i32) -> u64 needs { macos.system.Mac } {
+    let app = macos.system.Mac.ax_app(pid)
+    if app == 0 { return 0 }
+    defer macos.system.Mac.release(app)
+    let _ = macos.system.Mac.ax_set_timeout(app, 0.25)
+    let list = attribute(app, "AXWindows")
+    if list != 0 && macos.system.Mac.type_id(list) != macos.system.Mac.array_type_id() {
+        macos.system.Mac.release(list)
+        return 0
+    }
+    list
+}
+
+priv fn window_id(element: u64) -> u32 needs { macos.system.Mac } {
+    if element == 0 || macos.system.Mac.type_id(element) != macos.system.Mac.ax_element_type_id() { return 0 }
+    let id: u32 = 0
+    let _ = macos.system.Mac.ax_set_timeout(element, 0.25)
+    if macos.system.Mac.ax_window_id(element, mut id) != 0 { return 0 }
+    id
+}
+
+priv fn read_frame(element: u64) -> Option<macos.Rect> needs { macos.system.Mac } {
+    let p = attribute(element, "AXPosition")
+    if p == 0 { return .None }
+    defer macos.system.Mac.release(p)
+    let s = attribute(element, "AXSize")
+    if s == 0 { return .None }
+    defer macos.system.Mac.release(s)
+    if macos.system.Mac.type_id(p) != macos.system.Mac.ax_value_type_id() || macos.system.Mac.type_id(s) != macos.system.Mac.ax_value_type_id() { return .None }
+    let point = macos.system.CPoint { x: 0.0, y: 0.0 }
+    let size = macos.system.CSize { width: 0.0, height: 0.0 }
+    if macos.system.Mac.ax_value_get_point(p, 1, mut point) == 0 || macos.system.Mac.ax_value_get_size(s, 2, mut size) == 0 { return .None }
+    .Some(macos.Rect { x: point.x, y: point.y, width: size.width, height: size.height })
+}
+
+priv fn Manager.collect(mut m: Manager, app: macos.apps.App, visible: Set<u32>) needs { macos.system.Mac, skylight.spaces.Spaces } {
+    let list = elements(app.pid)
+    if list == 0 { return }
+    defer macos.system.Mac.release(list)
+    for i in 0..macos.system.Mac.array_count(list) {
+        let el = macos.system.Mac.array_value(list, i)
+        let id = window_id(el)
+        if id == 0 || text_attribute(el, "AXRole") != "AXWindow" || !settable(el, "AXPosition") { continue }
+        let .Some(frame) = read_frame(el) else { continue }
+        if !frame.is_valid() { continue }
+        let spaces: Vec<u64> = []
+        let ids = skylight.spaces.Spaces.space_ids(id) ?? []
+        for sid in ids { spaces.push(sid.value) }
+        m.windows.push(Window {
+            id, pid: app.pid, app: app.name.clone(), bundle: app.bundle_id.clone() ?? ""
+            frame, display: owner(m.displays, frame), spaces, visible: visible.contains(id)
+            title: text_attribute(el, "AXTitle"), subrole: text_attribute(el, "AXSubrole")
+            minimized: flag(el, "AXMinimized"), fullscreen: flag(el, "AXFullScreen")
+            resizable: settable(el, "AXSize"), dialog: is_dialog(el)
+        })
+    }
+}
+
+fn Manager.scan(mut m: Manager) needs { Native, macos.system.Mac, macos.apps.Apps, macos.ax.Accessibility, macos.windows.Windows, skylight.spaces.Spaces } fails { Error } {
+    let pool = macos.system.Mac.pool_push()
+    defer macos.system.Mac.pool_pop(pool)
+    let old_display = m.current_display()
+    let snapshot = try { skylight.spaces.Spaces.snapshot()? } catch { _ => fail .Message("Cannot read Spaces.") }
+    let screens = displays()
+    let spaces: Vec<Space> = []
+    for d in snapshot.displays {
+        for screen in mut screens {
+            if d.id.value == "Main" || d.id.value == screen.uuid {
+                if d.current_space_id is .Some(sid) { screen.current = sid.value }
+            }
+        }
+        for item in d.spaces {
+            let space = Space { id: item.id.value, owner: d.id.value.clone(), normal: item.kind == .Desktop, fullscreen: item.kind == .Fullscreen, settings: m.defaults.clone() }
+            for old in mut m.spaces {
+                if old.id == space.id {
+                    space.settings = old.settings.clone()
+                    space.layouts = std.mem.replace(mut old.layouts, Map.new())
+                }
+            }
+            spaces.push(move space)
+        }
+    }
+    m.displays = move screens
+    m.spaces = move spaces
+    m.active = 0
+    if snapshot.active_space_id is .Some(id) { m.active = id.value }
+    let visible = Set.new<u32>()
+    let rows = macos.windows.Windows.window_list(true, true) ?? []
+    for row in rows { if row.layer == 0 { let _ = visible.insert(row.id) } }
+    m.windows.clear()
+    let apps = macos.apps.Apps.running()
+    for app in apps {
+        if app.kind == .Regular { m.collect(app, visible) }
+    }
+    let order = Map.new<u32, u64>()
+    for i in 0..rows.len() { order.insert(rows[i].id, i) }
+    m.windows.sort_by { a, b => (order.get(a.id) ?? std.u64.MAX).cmp(order.get(b.id) ?? std.u64.MAX) }
+    let focus = macos.ax.Accessibility.focused_window_id() ?? 0
+    if focus != m.focus && m.focus != 0 { m.recent = m.focus }
+    m.focus = focus
+    if old_display != 0 && old_display != m.current_display() { m.last_display = old_display }
+    let manual = Map.new<u32, bool>()
+    for w in m.windows {
+        if m.manual.lookup(w.id) is .Some(v) { manual.insert(w.id, v) }
+    }
+    m.manual = move manual
+}
+
+priv fn find_element(w: Window) -> u64 needs { macos.system.Mac } fails { Error } {
+    let list = elements(w.pid)
+    if list == 0 { fail .Message("Cannot read application windows.") }
+    defer macos.system.Mac.release(list)
+    for i in 0..macos.system.Mac.array_count(list) {
+        let el = macos.system.Mac.array_value(list, i)
+        if window_id(el) == w.id { return macos.system.Mac.retain(el) }
+    }
+    fail .Message("Window closed.")
+}
+
+priv fn set_attribute(el: u64, name: str, value: u64) -> bool needs { macos.system.Mac } {
+    let key = macos.system.cf_string(name)
+    if key == 0 { return false }
+    defer macos.system.Mac.release(key)
+    macos.system.Mac.ax_set_attribute(el, key, value) == 0
+}
+
+fn minimize(w: Window, value: bool) needs { macos.system.Mac, Native } fails { Error } {
+    let el = find_element(w)?
+    defer macos.system.Mac.release(el)
+    let flag_value = if value { macos.system.symbol_value(macos.system.Mac.boolean_true_symbol()) } else { macos.system.symbol_value(Native.false_symbol()) }
+    if !set_attribute(el, "AXMinimized", flag_value) { fail .Message("Cannot change minimized state.") }
+}
+
+fn place(w: Window, r: macos.Rect) needs { macos.system.Mac } fails { Error } {
+    if !r.is_valid() { fail .Message("Invalid frame.") }
+    if r == w.frame { return }
+    let el = find_element(w)?
+    defer macos.system.Mac.release(el)
+    // AXValueCreate takes a pointer to two doubles for either CGSize or CGPoint.
+    let size = macos.system.Mac.ax_value_create_point(2, macos.system.CPoint { x: r.width, y: r.height })
+    if size == 0 { fail .Message("Invalid size.") }
+    defer macos.system.Mac.release(size)
+    let resize = r.width != w.frame.width || r.height != w.frame.height
+    if resize { let _ = set_attribute(el, "AXSize", size) }
+    let p = macos.system.Mac.ax_value_create_point(1, macos.system.CPoint { x: r.x, y: r.y })
+    if p == 0 { fail .Message("Invalid position.") }
+    defer macos.system.Mac.release(p)
+    if !set_attribute(el, "AXPosition", p) { fail .Message("Cannot move window.") }
+    if resize && !set_attribute(el, "AXSize", size) { fail .Message("Cannot resize window.") }
+}
+
+fn focus_without_raise(w: Window) needs { macos.system.Mac, macos.apps.Apps } fails { Error } {
+    let el = find_element(w)?
+    defer macos.system.Mac.release(el)
+    let _ = macos.apps.Apps.activate(w.pid)
+    let _ = set_attribute(el, "AXMain", macos.system.symbol_value(macos.system.Mac.boolean_true_symbol()))
+}

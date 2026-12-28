@@ -64,6 +64,8 @@ priv fn displays() -> Vec<Display> needs { Native, macos.system.Mac } {
         let id = macos.system.Mac.send(num, macos.system.Mac.selector(c"unsignedIntValue")).to_u32()
         let full = macos.system.Mac.display_bounds(id)
         if i == 0 { height = full.height }
+        let bounds = Native.rect(screen, macos.system.Mac.selector(c"frame"))
+        let appkit_frame = macos.Rect { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height }
         let visible = Native.rect(screen, macos.system.Mac.selector(c"visibleFrame"))
         let usable = macos.Rect { x: visible.x, y: height - visible.y - visible.height, width: visible.width, height: visible.height }
         let frame = macos.Rect { x: full.x, y: full.y, width: full.width, height: full.height }
@@ -74,7 +76,7 @@ priv fn displays() -> Vec<Display> needs { Native, macos.system.Mac } {
             if hz >= 1.0 && hz < 60.0 { interval = (1000000000.0 / hz).to_u64() }
             macos.system.Mac.display_mode_release(mode)
         }
-        result.push(Display { id, uuid: display_uuid(id), frame, usable, interval })
+        result.push(Display { id, uuid: display_uuid(id), frame, appkit_frame: .Some(appkit_frame), usable, interval })
     }
     result.sort_by { a, b =>
         if a.frame.x == b.frame.x { a.frame.y.cmp(b.frame.y) } else { a.frame.x.cmp(b.frame.x) }
@@ -213,6 +215,7 @@ fn Manager.scan(mut m: Manager) needs { Native, macos.system.Mac, macos.apps.App
     let rows = macos.windows.Windows.window_list(true, true)
     let .Some(front) = rows else { fail .Message("Window list unavailable.") }
     let spaces: Vec<Space> = []
+    let seen_spaces = Set.new<u64>()
     for d in snapshot.displays {
         for screen in mut screens {
             if d.id.value == "Main" || d.id.value == screen.uuid {
@@ -220,6 +223,8 @@ fn Manager.scan(mut m: Manager) needs { Native, macos.system.Mac, macos.apps.App
             }
         }
         for item in d.spaces {
+            if seen_spaces.contains(item.id.value) { continue }
+            let _ = seen_spaces.insert(item.id.value)
             let space = Space { id: item.id.value, owner: d.id.value.clone(), normal: item.kind == .Desktop, fullscreen: item.kind == .Fullscreen, settings: m.defaults.clone() }
             for old in mut m.spaces {
                 if old.id == space.id {

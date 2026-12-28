@@ -4,6 +4,7 @@ struct Display {
     id: u32
     uuid: str
     frame: macos.Rect
+    appkit_frame: Option<macos.Rect> = .None
     usable: macos.Rect
     interval: u64 = 16_666_667
     current: u64 = 0

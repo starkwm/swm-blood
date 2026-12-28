@@ -1,0 +1,173 @@
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import socket
+import subprocess
+import tempfile
+
+
+CASES = """query displays
+query windows
+query spaces
+query window
+query space 2
+query display 1
+query windows --display 2
+query spaces --window 37
+query windows --space 1
+config gap
+config gap -3
+config padding 8 --top +4
+config padding
+config layout --space current dwindle
+config master-ratio +0.1
+config master-placement prev
+config master-placement bottom
+config split-ratio --space 1 0.4
+config preserve-split on
+config animation-easing ease-out-circ
+config animation-duration 0.12
+config focus-follows-mouse autofocus
+rule add label=docs app=Editor manage=off
+rule remove 1
+rule clear
+rule list
+space activate 2
+display focus prev
+display focus left
+display focus mouse
+display focus 2
+window focus master
+window focus next
+window focus 7
+window focus left
+window warp
+window warp recent
+window minimize
+window unminimize 7
+window float off
+window float toggle --window 7
+window swap master
+window swap left
+window swap prev
+window toggle-split
+window swap-split
+window split-ratio +0.05
+window move --window recent -10 16
+window move --display 2
+window move --space prev
+window resize --absolute 500 400
+window grid 3 3 1 1 3 3""".splitlines()
+
+
+def capture(binary, listener, command):
+    env = dict(os.environ, SWM_SOCKET=listener.getsockname(), SWM_RELOAD_TOKEN="fixture")
+    with subprocess.Popen([binary, *shlex.split(command)], env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        try:
+            conn, _ = listener.accept()
+            with conn:
+                conn.settimeout(3)
+                request = json.loads(conn.makefile().readline())
+                key = request.pop("id")
+                assert key
+                response = dict(id=key, ok=True, message="[]")
+                conn.sendall((json.dumps(response) + "\n").encode())
+            out, err = proc.communicate(timeout=3)
+            assert proc.returncode == 0, (command, err)
+            return request, out
+        except Exception:
+            proc.kill()
+            raise RuntimeError((binary, command, proc.communicate()))
+
+
+def compare(reference):
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp, socket.socket(socket.AF_UNIX) as server:
+        server.bind(f"{tmp}/test.sock")
+        server.listen()
+        server.settimeout(3)
+        for command in CASES:
+            expected = capture(reference, server, command)
+            actual = capture("./swm", server, command)
+            assert actual == expected, (command, expected, actual)
+        print(f"{len(CASES)} Swift and Blood requests and outputs matched")
+
+
+def integration(root):
+    swift = root / ".build/debug/swm"
+    blood = Path.cwd() / "swm"
+    (root / "commit").write_text("""#!/bin/sh
+set -eu
+"$BLOOD_CLIENT" config gap +4
+"$BLOOD_CLIENT" rule add label=committed manage=off
+""")
+    (root / "rollback").write_text("""#!/bin/sh
+set -eu
+"$SWIFT_CLIENT" config gap 40
+"$SWIFT_CLIENT" rule clear
+exit 1
+""")
+    (root / "clients").write_text("""#!/bin/sh
+set -eu
+"$SWIFT_CLIENT" config gap 8
+test "$("$BLOOD_CLIENT" config gap)" = 8
+"$SWIFT_CLIENT" reload --config "$SWM_PARITY_DIR/commit"
+test "$("$SWIFT_CLIENT" config gap)" = 12
+if "$BLOOD_CLIENT" reload --config "$SWM_PARITY_DIR/rollback" 2>/dev/null; then exit 1; fi
+test "$("$BLOOD_CLIENT" config gap)" = 12
+"$SWIFT_CLIENT" rule list | grep -q committed
+""")
+    env = dict(os.environ, SWM_PARITY_DIR=str(root), SWM_SOCKET=str(root / "control.sock"),
+               SWIFT_CLIENT=str(swift), BLOOD_CLIENT=str(blood), BLOOD_NO_VERDICT_CACHE="1")
+    subprocess.run([env.get("BLOOD", "blood"), "test", "-k", "Swift parity"],
+                   env=env, check=True, timeout=120)
+    reference = subprocess.check_output([swift, "--snapshot"], text=True)
+    assert len(reference.splitlines()) == 2
+    for name, line in zip(("displays", "spaces"), reference.splitlines()):
+        expected = json.loads(line)
+        actual = json.loads((root / f"{name}.json").read_text())
+        if name == "spaces":
+            # Swift discovery is disabled in this read-only reference process.
+            for row in actual:
+                row["windows"] = []
+        assert actual == expected, (name, actual, expected)
+        print(f"{len(actual)} {name} matched")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        root = Path(tmp)
+        for name in ("Sources", "Tests"):
+            shutil.copytree(Path("../swm") / name, root / name)
+        for name in ("Package.swift", "Package.resolved"):
+            shutil.copy(Path("../swm") / name, root)
+        # Override only the socket location in the disposable Swift build.
+        (root / "Sources/SwmLib/IPC/UnixSocket.swift").write_text("""
+import Foundation
+enum UnixSocket {
+    static func filePath() -> String { ProcessInfo.processInfo.environment["SWM_SOCKET"]! }
+}
+""")
+        with (root / "Sources/SwmLib/IPC/Queries/QuerySnapshot.swift").open("a") as f:
+            f.write("""
+@MainActor public func printTopology() throws {
+    let windows = Windows(workspace: Workspace(events: Events()), focusedWindowID: nil)
+    let snapshot = QuerySnapshot(windows: windows)
+    snapshot.spaceSnapshot = try WindowServerClient.shared.spaceSnapshot()
+    snapshot.windows = []
+    let encoder = JSONEncoder()
+    print(String(decoding: try encoder.encode(DisplaySerializer.all(snapshot: snapshot)), as: UTF8.self))
+    print(String(decoding: try encoder.encode(SpaceSerializer.all(snapshot: snapshot)), as: UTF8.self))
+}
+""")
+        main = root / "Sources/Swm/main.swift"
+        main.write_text(main.read_text().replace("import SwmLib", """import SwmLib
+if CommandLine.arguments.dropFirst().first == "--snapshot" {
+    try printTopology()
+    exit(0)
+}"""))
+        subprocess.run(["swift", "build"], cwd=root, check=True)
+        compare(root / ".build/debug/swm")
+        integration(root)

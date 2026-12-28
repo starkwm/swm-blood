@@ -236,3 +236,38 @@ test "Space moves fit cross-display windows and require exclusive destination me
         assert t.confirmed()
     }
 }
+
+test "vertical display queries preserve AppKit coordinates independently of window placement" {
+    let m = fixture()
+    let upper = macos.Rect { x: 0.0, y: 700.0, width: 1000.0, height: 600.0 }
+    let ax = macos.Rect { x: 0.0, y: -600.0, width: 1000.0, height: 600.0 }
+    m.displays.push(Display { id: 9, uuid: "Upper", frame: ax, appkit_frame: .Some(upper), usable: ax })
+    let display = std.json.Value.parse(m.query("display", ["2"])?)?
+    assert display.get("frame")?.get("y")?.as_f64() == .Some(700.0)
+    assert m.geometry(m.windows[0], "move", ["--display", "2"])?.y == -600.0
+}
+
+test "Foundation rules match lookbehind and non-BMP titles and honor inversion" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            let m = fixture()
+            let w = m.windows[0].clone()
+            w.title = "📝 Draft 12"
+            let _ = m.rule("add", [r#"title=(?<=Draft )\d+$"#, "app!=^Editor$", "manage=off"])?
+            assert management(m.rules, w) == .Some(false)
+            w.app = "Editor"
+            assert management(m.rules, w) == .None
+        }
+    }
+}
+
+test "Swift numeric changes preserve the distinction between absolute and relative zero" {
+    let m = fixture()
+    let _ = m.configure("gap", ["14"])?
+    for change in ["relative", "absolute"] {
+        let request = std.json.Value.parse("{\"version\":2,\"id\":\"test\",\"command\":{\"config\":{\"_0\":{\"gap\":{\"scope\":{\"global\":{}},\"_1\":{\"$change\":{\"_0\":0}}}}}}}")?
+        let args = decode_request(request)?.arguments
+        let _ = m.configure(args[0], args.slice(1, args.len()))?
+        assert m.defaults.gap == (if change == "relative" { 14 } else { 0 })
+    }
+}

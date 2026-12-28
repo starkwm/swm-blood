@@ -1,0 +1,72 @@
+namespace swm
+
+linear struct Watch {
+    pid: i32
+    observation: macos.ax.Observation
+}
+
+fn stop_watches(move watches: Vec<Watch>, l: macos.loop.Loop) needs { macos.loop.MainLoop, macos.ax.Changes } {
+    Vec.drain_with(move watches) { move w =>
+        let Watch { pid: _, observation } = move w
+        macos.loop.MainLoop.unwatch(l, observation.fd)
+        macos.ax.Changes.close(move observation)
+    }
+}
+
+fn reconcile_watches(mut watches: Vec<Watch>, l: macos.loop.Loop, apps: Vec<macos.apps.App>) needs { macos.loop.MainLoop, macos.ax.Changes } {
+    let missing = Set.new<i32>()
+    for app in apps {
+        if app.kind != .Background { let _ = missing.insert(app.pid) }
+    }
+    let kept = Vec.new_linear<Watch>()
+    while !watches.is_empty_linear() {
+        let .Ok(w) = try watches.pop_linear() else { break }
+        if missing.remove(w.pid) { kept.push_linear(move w) }
+        else {
+            let Watch { pid: _, observation } = move w
+            macos.loop.MainLoop.unwatch(l, observation.fd)
+            macos.ax.Changes.close(move observation)
+        }
+    }
+    for pid in missing.items_view() {
+        let .Ok(observation) = try macos.ax.Changes.subscribe(pid) else { continue }
+        if (try macos.loop.MainLoop.watch(l, observation.fd)) is .Err(_) {
+            macos.ax.Changes.close(move observation)
+        } else { kept.push_linear(Watch { pid, observation: move observation }) }
+    }
+    std.mem.swap(mut watches, mut kept)
+    stop_watches(move kept, l)
+}
+
+fn changed(watches: Vec<Watch>, fd: i32) -> bool needs { macos.ax.Changes } {
+    for i in 0..watches.len_linear() {
+        if watches[i].observation.fd == fd { return macos.ax.Changes.drain(watches[i].observation) }
+    }
+    false
+}
+
+test "reconciliation retains subscriptions and removes dead application descriptors" {
+    provide { macos.fake.Mac } {
+        let l = macos.loop.MainLoop.open()?
+        defer macos.loop.MainLoop.close(move l)
+        let watches = Vec.new_linear<Watch>()
+        defer stop_watches(move watches, l)
+        let app = macos.apps.App { pid: 27, name: "Editor" }
+        reconcile_watches(mut watches, l, [app.clone()])
+        macos.ax.ChangeControl.changed(27)
+        reconcile_watches(mut watches, l, [app.clone()])
+        let .Some(.Ready(fd)) = macos.loop.MainLoop.next(l, .None)? else { assert false; return }
+        assert changed(watches, fd)
+        reconcile_watches(mut watches, l, [])
+        macos.ax.ChangeControl.changed(27)
+        assert macos.loop.MainLoop.next(l, .None)? == .None
+    }
+}
+
+fn subscribe_windows(m: Manager) needs { skylight.windows.Windows, std.sys.Stdio } {
+    let ids: Vec<u32> = []
+    for w in m.windows { ids.push(w.id) }
+    if (try skylight.windows.Windows.subscribe(ids)) is .Err(_) {
+        std.sys.Stdio.eprintln("swm: Cannot subscribe to window changes.")
+    }
+}

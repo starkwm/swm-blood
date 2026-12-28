@@ -29,6 +29,9 @@ struct Window {
     spaces: Vec<u64> = []
     minimized: bool = false
     fullscreen: bool = false
+    has_ax: bool = true
+    movable: bool = true
+    layer: Option<i32> = .None
     resizable: bool = true
     dialog: bool = false
     visible: bool = true
@@ -112,6 +115,8 @@ fn Space.reset_splits(mut s: Space, key: str) {
 }
 
 fn reason(w: Window, manual: Option<bool>, managed: Option<bool>, s: Settings) -> str {
+    if !w.has_ax { return "pending" }
+    if !w.movable { return "not-movable" }
     if w.minimized { return "minimized" }
     if w.fullscreen { return "native-fullscreen" }
     if w.spaces.is_empty() { return "pending" }

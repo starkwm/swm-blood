@@ -1,7 +1,7 @@
 namespace swm
 
 test "real control socket serves config commands and isolates a failed request" {
-    provide { std.sys.Host, ipc.Live, macos.fake.Mac, macos.system.Mac, Native, Bridge, skylight.fake.Spaces } {
+    provide { std.sys.Host, ipc.Live, macos.fake.Mac, macos.system.Mac, Native, Bridge, skylight.fake.WindowServer } {
         let dir = "/tmp/swm-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
         std.sys.Fs.make_dir_all(dir)?
         defer { let _ = try std.sys.Fs.remove_tree(dir) }
@@ -38,7 +38,7 @@ test "failed reload restores rules and scoped settings" {
 }
 
 test "reload exposes staged rules only to the script until commit" {
-    provide { std.sys.Host, macos.fake.Mac, macos.system.Mac, Native, Bridge, skylight.fake.Spaces } {
+    provide { std.sys.Host, macos.fake.Mac, macos.system.Mac, Native, Bridge, skylight.fake.WindowServer } {
         let d = Daemon {}
         let _ = d.model.rule("add", ["label=old", "manage=off"])?
         d.transaction(["begin","25"])?
@@ -53,7 +53,7 @@ test "reload exposes staged rules only to the script until commit" {
 }
 
 test "startup runs a non-executable script with spaces in the path and rejects failure" {
-    provide { std.sys.Host, ipc.Live, macos.fake.Mac, macos.system.Mac, Native, Bridge, skylight.fake.Spaces } {
+    provide { std.sys.Host, ipc.Live, macos.fake.Mac, macos.system.Mac, Native, Bridge, skylight.fake.WindowServer } {
         provide { std.sys.Signals.Test } {
             let dir = "/tmp/swm-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
             std.sys.Fs.make_dir_all(dir)?

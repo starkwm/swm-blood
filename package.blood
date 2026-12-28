@@ -29,7 +29,7 @@ Package {
             name: "macos"
             source: .Git {
                 url: "https://github.com/starkwm/stark-blood.git"
-                tag: "v0.4.0"
+                rev: "712ff421e1c7e55b43953eff6a8a502cda256343"
                 path: "pkg/macos"
             }
             allow_ffi: true
@@ -44,7 +44,7 @@ Package {
             name: "ipc"
             source: .Git {
                 url: "https://github.com/starkwm/stark-blood.git"
-                tag: "v0.4.0"
+                rev: "712ff421e1c7e55b43953eff6a8a502cda256343"
                 path: "pkg/ipc"
             }
             caps: [.Clock, .Fs, .Net]
@@ -54,7 +54,7 @@ Package {
             name: "skylight"
             source: .Git {
                 url: "https://github.com/starkwm/stark-blood.git"
-                tag: "v0.4.0"
+                rev: "712ff421e1c7e55b43953eff6a8a502cda256343"
                 path: "pkg/skylight"
             }
             allow_ffi: true

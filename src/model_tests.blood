@@ -271,3 +271,14 @@ test "Swift numeric changes preserve the distinction between absolute and relati
         assert m.defaults.gap == (if change == "relative" { 14 } else { 0 })
     }
 }
+
+test "a hidden Dock's edge is returned to the usable area" {
+    let frame = macos.Rect { x: -100.0, y: 50.0, width: 1000.0, height: 800.0 }
+    let bottom = macos.Rect { x: -100.0, y: 54.0, width: 1000.0, height: 770.0 }
+    assert reclaim_dock(bottom, frame, .Some(.Bottom)) == macos.Rect { x: -100.0, y: 50.0, width: 1000.0, height: 774.0 }
+    assert reclaim_dock(bottom, frame, .None) == bottom
+    let left = macos.Rect { x: -96.0, y: 50.0, width: 996.0, height: 774.0 }
+    assert reclaim_dock(left, frame, .Some(dock_edge("left"))) == macos.Rect { x: -100.0, y: 50.0, width: 1000.0, height: 774.0 }
+    let right = macos.Rect { x: -100.0, y: 50.0, width: 996.0, height: 774.0 }
+    assert reclaim_dock(right, frame, .Some(dock_edge("right"))) == macos.Rect { x: -100.0, y: 50.0, width: 1000.0, height: 774.0 }
+}

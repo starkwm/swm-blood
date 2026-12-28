@@ -1,0 +1,50 @@
+namespace swm
+
+@derive(Copy)
+enum DockEdge { Bottom, Left, Right }
+
+fn dock_edge(orientation: str) -> DockEdge {
+    match orientation {
+        "left" => .Left
+        "right" => .Right
+        _ => .Bottom
+    }
+}
+
+// The edge of an automatically hidden Dock. None means the Dock is always visible.
+fn hidden_dock() -> Option<DockEdge> needs { Native, macos.system.Mac } {
+    let domain = macos.system.cf_string("com.apple.dock")
+    if domain == 0 { return .None }
+    defer macos.system.Mac.release(domain)
+    let _ = Native.preferences_sync(domain)
+    let autohide = macos.system.cf_string("autohide")
+    if autohide == 0 { return .None }
+    defer macos.system.Mac.release(autohide)
+    if Native.preference_flag(autohide, domain, 0) == 0 { return .None }
+    let key = macos.system.cf_string("orientation")
+    if key == 0 { return .Some(.Bottom) }
+    defer macos.system.Mac.release(key)
+    let value = Native.preference(key, domain)
+    if value == 0 { return .Some(.Bottom) }
+    defer macos.system.Mac.release(value)
+    if macos.system.Mac.type_id(value) != macos.system.Mac.string_type_id() { return .Some(.Bottom) }
+    .Some(dock_edge(macos.system.text_of(value) ?? ""))
+}
+
+// macOS reserves a strip for a hidden Dock. Both rectangles use AppKit coordinates.
+fn reclaim_dock(visible: macos.Rect, frame: macos.Rect, edge: Option<DockEdge>) -> macos.Rect {
+    let r = visible
+    match edge {
+        .Some(.Bottom) => {
+            r.height = visible.max_y() - frame.y
+            r.y = frame.y
+        }
+        .Some(.Left) => {
+            r.width = visible.max_x() - frame.x
+            r.x = frame.x
+        }
+        .Some(.Right) => { r.width = frame.max_x() - visible.x }
+        .None => {}
+    }
+    r
+}

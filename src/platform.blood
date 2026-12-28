@@ -18,6 +18,9 @@ shareable extern service Native {
     fn pointer_callback() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>
     fn uuid(display: u32) -> u64 = "CGDisplayCreateUUIDFromDisplayID"
     fn uuid_text(allocator: u64, uuid: u64) -> u64 = "CFUUIDCreateString"
+    fn preferences_sync(domain: u64) -> u8 = "CFPreferencesAppSynchronize"
+    fn preference_flag(key: u64, domain: u64, valid: u64) -> u8 = "CFPreferencesGetAppBooleanValue"
+    fn preference(key: u64, domain: u64) -> u64 = "CFPreferencesCopyAppValue"
     fn rect(object: u64, selector: u64) -> macos.system.CRect = "objc_msgSend"
     fn warp(move point: macos.system.CPoint) -> i32 = "CGWarpMouseCursorPosition"
     fn pressed(state: i32, button: u32) -> u8 = "CGEventSourceButtonState"
@@ -57,6 +60,7 @@ priv fn displays() -> Vec<Display> needs { Native, macos.system.Mac } {
     let key = macos.system.ns_string(c"NSScreenNumber")
     let count = macos.system.Mac.send(screens, macos.system.Mac.selector(c"count"))
     let height = 0.0
+    let dock = hidden_dock()
     for i in 0..count {
         let screen = macos.system.Mac.send_word(screens, macos.system.Mac.selector(c"objectAtIndex:"), i)
         let desc = macos.system.Mac.send(screen, macos.system.Mac.selector(c"deviceDescription"))
@@ -66,7 +70,8 @@ priv fn displays() -> Vec<Display> needs { Native, macos.system.Mac } {
         if i == 0 { height = full.height }
         let bounds = Native.rect(screen, macos.system.Mac.selector(c"frame"))
         let appkit_frame = macos.Rect { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height }
-        let visible = Native.rect(screen, macos.system.Mac.selector(c"visibleFrame"))
+        let area = Native.rect(screen, macos.system.Mac.selector(c"visibleFrame"))
+        let visible = reclaim_dock(macos.Rect { x: area.x, y: area.y, width: area.width, height: area.height }, appkit_frame, dock)
         let usable = macos.Rect { x: visible.x, y: height - visible.y - visible.height, width: visible.width, height: visible.height }
         let frame = macos.Rect { x: full.x, y: full.y, width: full.width, height: full.height }
         let mode = macos.system.Mac.display_copy_mode(id)

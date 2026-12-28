@@ -18,6 +18,9 @@ Package {
             "CFUUIDCreateString",
             "CGWarpMouseCursorPosition",
             "kCFBooleanFalse",
+            "CFPreferencesAppSynchronize",
+            "CFPreferencesGetAppBooleanValue",
+            "CFPreferencesCopyAppValue",
             "CGEventCreate",
             "CGEventGetLocation",
         ]

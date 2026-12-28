@@ -1,0 +1,136 @@
+namespace swm
+
+// Some windows, such as those on other Spaces, can be missing from AXWindows.
+// Accessibility still accepts a remote token built from the process and an
+// element number, so probe the numbers until the missing windows turn up.
+const LAST_TOKEN: u64 = 0x7fff
+const BATCH: u64 = 4096
+const BATCH_NS: u64 = 50_000_000
+const STALL_NS: u64 = 200_000_000
+const CANNOT_COMPLETE: i32 = -25204
+
+struct RemoteScan {
+    next: u64 = 0
+    // Windows present for the whole pass. Later arrivals need a pass of their own.
+    cycle: Option<Set<u32>> = .None
+    exhausted: Set<u32> = Set.new()
+}
+
+priv fn intersect(a: Set<u32>, b: Set<u32>) -> Set<u32> {
+    let result = Set.new<u32>()
+    for id in a.items_view() { if b.contains(id) { let _ = result.insert(id) } }
+    result
+}
+
+fn RemoteScan.retain(mut s: RemoteScan, live: Set<u32>) {
+    s.exhausted = intersect(s.exhausted, live)
+    if s.cycle is .Some(ids) { s.cycle = .Some(intersect(ids, live)) }
+}
+
+fn RemoteScan.candidates(s: RemoteScan, missing: Set<u32>) -> Set<u32> {
+    let result = Set.new<u32>()
+    for id in missing.items_view() { if !s.exhausted.contains(id) { let _ = result.insert(id) } }
+    result
+}
+
+fn RemoteScan.take(mut s: RemoteScan, missing: Set<u32>) -> u64 {
+    if s.next == 0 && s.cycle.is_none() { s.cycle = .Some(missing.clone()) }
+    let token = s.next
+    s.next = if token == LAST_TOKEN { 0 } else { token + 1 }
+    token
+}
+
+fn RemoteScan.finish(mut s: RemoteScan, missing: Set<u32>) {
+    if s.next == 0 {
+        if s.cycle is .Some(ids) {
+            for id in ids.items_view() { if missing.contains(id) { let _ = s.exhausted.insert(id) } }
+        }
+        s.cycle = .None
+    }
+    if s.candidates(missing).is_empty() {
+        s.next = 0
+        s.cycle = .None
+    }
+}
+
+fn token_bytes(pid: i32, token: u64) -> std.bytes.Bytes {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u32_le(pid.to_u32())
+    bytes.push_u32_le(0)
+    bytes.push_u32_le(0x636f636f)
+    bytes.push_u64_le(token)
+    bytes
+}
+
+// The caller releases the element. A token always yields one, even for a dead object.
+fn remote_element(pid: i32, token: u64) -> u64 needs { Native, macos.system.Mac } {
+    let data = Native.data(0, token_bytes(pid, token).view_of())
+    if data == 0 { return 0 }
+    defer macos.system.Mac.release(data)
+    Native.remote_element(data)
+}
+
+// Match Swift's test for ordinary windows, including those on other Spaces or minimized.
+fn is_candidate(row: skylight.windows.Window) -> bool {
+    if row.parent != 0 || (row.level != 0 && row.level != 3 && row.level != 8) { return false }
+    let tags = row.tags
+    if tags & 1 == 0 && (tags & 2 == 0 || tags & 0x8000_0000 == 0) { return false }
+    if row.attributes & 2 != 0 || tags & 0x0400_0000_0000_0000 != 0 { return true }
+    row.attributes <= 1 && tags & 0x1300_0000_0000_0000 != 0
+}
+
+// Reuse a known token before scanning. Keep it while the application is unresponsive.
+priv fn Manager.recall(mut m: Manager, app: macos.apps.App, id: u32, visible: Set<u32>) -> bool needs { Native, macos.system.Mac, skylight.spaces.Spaces } {
+    let .Some(token) = m.tokens.lookup(id) else { return false }
+    let el = remote_element(app.pid, token)
+    if el == 0 { return false }
+    defer macos.system.Mac.release(el)
+    let actual: u32 = 0
+    let _ = macos.system.Mac.ax_set_timeout(el, 0.25)
+    let status = macos.system.Mac.ax_window_id(el, mut actual)
+    if status == 0 && actual == id { return m.adopt(el, id, app, visible, .Some(token)) }
+    if status != CANNOT_COMPLETE { let _ = m.tokens.remove(id) }
+    false
+}
+
+fn Manager.discover(mut m: Manager, app: macos.apps.App, live: Set<u32>, mut known: Set<u32>, visible: Set<u32>) needs { Native, macos.system.Mac, skylight.spaces.Spaces } {
+    let scan = m.scans.remove(app.pid) ?? RemoteScan {}
+    scan.retain(live)
+    let missing = Set.new<u32>()
+    for id in live.items_view() {
+        if known.contains(id) { continue }
+        if m.recall(app, id, visible) { let _ = known.insert(id) }
+        else if !m.tokens.contains(id) { let _ = missing.insert(id) }
+    }
+    let start = macos.system.uptime_ns()
+    let elapsed: u64 = 0
+    let wanted = scan.candidates(missing)
+    if !wanted.is_empty() {
+        for _ in 0..BATCH {
+            let token = scan.take(missing)
+            let el = remote_element(app.pid, token)
+            if el != 0 {
+                defer macos.system.Mac.release(el)
+                let id = window_id(el)
+                if wanted.contains(id) && text_attribute(el, "AXRole") == "AXWindow" {
+                    let subrole = text_attribute(el, "AXSubrole")
+                    if app.kind == .Accessory && !subrole.is_empty() && subrole != "AXStandardWindow" {
+                        let _ = scan.exhausted.insert(id)
+                        let _ = wanted.remove(id)
+                    } else if !subrole.is_empty() && m.adopt(el, id, app, visible, .Some(token)) {
+                        m.tokens.insert(id, token)
+                        let _ = known.insert(id)
+                        let _ = missing.remove(id)
+                        let _ = wanted.remove(id)
+                    }
+                }
+            }
+            elapsed = macos.system.uptime_ns() - start
+            if scan.next == 0 || elapsed >= BATCH_NS || wanted.is_empty() { break }
+        }
+        scan.finish(missing)
+    }
+    // Continue an unfinished pass soon, unless this application is holding up the daemon.
+    if !scan.candidates(missing).is_empty() && elapsed < STALL_NS { m.scanning = true }
+    if !missing.is_empty() { m.scans.insert(app.pid, scan) }
+}

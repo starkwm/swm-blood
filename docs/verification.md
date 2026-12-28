@@ -13,7 +13,9 @@ Use a test login with Accessibility enabled and two resizable windows. Stop any 
 1. Apply master, monocle and dwindle in turn. Compare window frames after opening, minimizing, restoring and closing a third window. Drag a divider and check that the split survives a focus change.
 2. Set a gap, asymmetric padding and a per-Space override. Move a window between displays with different resolutions and between Spaces. Confirm membership and position with `swm query windows`.
 3. Compare directional and recent focus, pointer warping, autofocus and autoraise. Check that pointer focus pauses during a drag.
-4. Set `swm config animation-duration 0.2`. Change layouts during a transition, then quit one application. Check that the remaining windows settle at their expected frames.
-5. Apply an app or title rule, trigger a failed reload and verify the previous rules and settings remain. Disconnect a display and confirm the daemon still handles queries.
+4. Put a window on another Space before starting the daemon, then wait a few seconds. Confirm `swm query windows` reports `"has-ax-reference": true` for it. Switch to that Space and check that it tiles, moves and takes focus.
+5. Turn on Dock hiding in System Settings and tile a window at the bottom, left and right Dock positions. Compare its frame with Swift.
+6. Set `swm config animation-duration 0.2`. Change layouts during a transition, then quit one application. Check that the remaining windows settle at their expected frames.
+7. Apply an app or title rule, trigger a failed reload and verify the previous rules and settings remain. Disconnect a display and confirm the daemon still handles queries.
 
 Record the macOS version, display arrangement and any difference in window IDs, frames, focus or Space membership. Command parity alone cannot verify these desktop effects.

@@ -148,7 +148,7 @@ fn Transfer.confirmed(t: Transfer) -> bool needs { skylight.spaces.Spaces } {
     (skylight.spaces.Spaces.current_space(owner) ?? .None) == .Some(target)
 }
 
-fn Daemon.confirm(mut d: Daemon, socket: ipc.service.Socket) needs { macos.system.Mac, skylight.spaces.Spaces, ipc.service.ControlSocket } {
+fn Daemon.confirm(mut d: Daemon, socket: ipc.service.Socket) needs { Native, macos.system.Mac, skylight.spaces.Spaces, ipc.service.ControlSocket } {
     if d.pending.is_empty() { return }
     let remaining: Vec<Confirmation> = []
     for item in d.pending {

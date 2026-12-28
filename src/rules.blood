@@ -164,7 +164,7 @@ priv fn validate_grid(text: str) fails { Error } {
 }
 
 // Keep a receipt per action so a later manual move survives the next desktop scan.
-fn Manager.apply_placements(mut m: Manager) needs { std.sys.Stdio, Bridge, macos.system.Mac } {
+fn Manager.apply_placements(mut m: Manager) needs { Native, std.sys.Stdio, Bridge, macos.system.Mac } {
     let completed = Map.new<u32, Placement>()
     let moving = Map.new<u32, Transfer>()
     for i in 0..m.windows.len() {

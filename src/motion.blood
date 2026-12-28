@@ -87,7 +87,7 @@ priv fn reduce_motion() -> bool needs { macos.system.Mac } {
     macos.system.Mac.send(workspace, macos.system.Mac.selector(c"accessibilityDisplayShouldReduceMotion")) != 0
 }
 
-fn Manager.follow_pointer(mut m: Manager) needs { std.Unsafe, Focus, std.sys.Stdio, macos.system.Mac, Native, macos.apps.Apps, macos.ax.Accessibility } {
+fn Manager.follow_pointer(mut m: Manager) needs { std.Unsafe, Focus, std.sys.Stdio, macos.system.Mac, Native, macos.apps.Apps } {
     if m.motion.follow == "off" { return }
     let p = cursor()
     if m.pointer == .Some(p) { return }

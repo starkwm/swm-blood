@@ -102,11 +102,11 @@ fn Manager.tick(mut m: Manager) needs { std.sys.Stdio, Native, macos.system.Mac 
     for id in m.animations.keys_view() {
         let .Some(a) = m.animations.get_view(id) else { continue }
         let .Ok(w) = try m.window(id) else { finished.push(id); continue }
-        if a.tiled != w.reason.is_empty() || w.minimized || w.fullscreen || !w.visible || w.pid != a.window.pid || w.display != a.window.display {
+        if !w.has_ax || a.tiled != w.reason.is_empty() || w.minimized || w.fullscreen || !w.visible || w.pid != a.window.pid || w.display != a.window.display {
             finished.push(id)
             continue
         }
-        if m.workers.contains(w.pid) || (m.next_frame.get(w.display) ?? 0) > now { continue }
+        if w.cached || m.workers.contains(w.pid) || (m.next_frame.get(w.display) ?? 0) > now { continue }
         let interval = if (try m.display(w.display)) is .Ok(d) { d.interval } else { 16_666_667 }
         due.insert(w.display, now + interval)
         let r = if m.motion.duration == 0.0 { a.target } else { a.frame(now + interval) }

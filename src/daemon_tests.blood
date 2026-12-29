@@ -32,6 +32,7 @@ test "Swift parity over a real control socket isolates a failed request" {
         provide { std.sys.Host, macos.Live, Native, skylight.Live } {
             let .Some(dir) = std.sys.Env.var("SWM_PARITY_DIR") else { return }
             let m = Manager {}
+            defer m.discard_reads()
             m.scan()?
             std.sys.write_text("$dir/displays.json", m.query("displays", [])?)?
             std.sys.write_text("$dir/spaces.json", m.query("spaces", [])?)?
@@ -136,12 +137,16 @@ test "reconciliation retains subscriptions and removes dead application descript
         let watches = Vec.new_linear<Watch>()
         defer stop_watches(move watches, l)
         let app = macos.apps.App { pid: 27, name: "Editor" }
-        reconcile_watches(mut watches, l, [app.clone()])
+        let ready = Set.new<i32>()
+        reconcile_watches(mut watches, l, [app.clone()], ready)
+        assert watches.is_empty_linear()
+        let _ = ready.insert(27)
+        reconcile_watches(mut watches, l, [app.clone()], ready)
         macos.ax.ChangeControl.changed(27)
-        reconcile_watches(mut watches, l, [app.clone()])
+        reconcile_watches(mut watches, l, [app.clone()], ready)
         let .Some(.Ready(fd)) = macos.loop.MainLoop.next(l, .None)? else { assert false; return }
         assert changed(watches, fd)
-        reconcile_watches(mut watches, l, [])
+        reconcile_watches(mut watches, l, [], ready)
         macos.ax.ChangeControl.changed(27)
         assert macos.loop.MainLoop.next(l, .None)? == .None
     }

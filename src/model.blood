@@ -32,6 +32,7 @@ struct Window {
     minimized: bool = false
     fullscreen: bool = false
     has_ax: bool = true
+    cached: bool = false
     token: Option<u64> = .None
     movable: bool = true
     layer: Option<i32> = .None
@@ -44,6 +45,8 @@ struct Window {
 fn Window.space(w: Window) -> u64 { w.spaces.get_cloned(0) ?? 0 }
 
 struct Manager {
+    responsive: Set<i32> = Set.new()
+    reads: Map<i32, ReadJob> = Map.new()
     rule_moves: Map<u32, Transfer> = Map.new()
     minimum: Map<u32, macos.Size> = Map.new()
     tokens: Map<u32, u64> = Map.new()

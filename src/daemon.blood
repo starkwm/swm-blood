@@ -67,7 +67,7 @@ fn Daemon.reflow(mut d: Daemon, insertion: u32) needs { std.sys.Stdio, Bridge, N
     for i in 0..d.model.windows.len() {
         let w = d.model.windows[i].clone()
         let .Some(r) = frames.lookup(w.id) else { continue }
-        if r == w.frame { continue }
+        if w.cached || r == w.frame { continue }
         attempted.insert(w.id, r)
         if d.refused.lookup(w.id) == .Some(r) { continue }
         if (try d.model.arrange(w, r)) is .Err(e) {
@@ -78,7 +78,7 @@ fn Daemon.reflow(mut d: Daemon, insertion: u32) needs { std.sys.Stdio, Bridge, N
 }
 
 fn Daemon.refresh(mut d: Daemon) needs {
-    std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.ax.Accessibility, macos.apps.Apps, macos.windows.Windows, skylight.windows.Windows, skylight.spaces.Spaces,
+    std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.apps.Apps, macos.windows.Windows, skylight.windows.Windows, skylight.spaces.Spaces,
 } fails { Error } {
     let previous = d.model.focus
     let down = Native.pressed(0, 0) != 0
@@ -183,7 +183,7 @@ fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str ne
 }
 
 fn Daemon.poll(mut d: Daemon, socket: ipc.service.Socket, delay: u64) needs { std.Unsafe, Focus,
-    std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.ax.Accessibility, macos.apps.Apps, macos.windows.Windows,
+    std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.apps.Apps, macos.windows.Windows,
     skylight.windows.Windows, skylight.spaces.Spaces, ipc.service.ControlSocket,
 } fails { Error } {
     d.confirm(socket)
@@ -211,7 +211,7 @@ fn Daemon.poll(mut d: Daemon, socket: ipc.service.Socket, delay: u64) needs { st
 }
 
 fn Daemon.startup(mut d: Daemon, socket: ipc.service.Socket, config: str, signals: std.sys.SignalWatcher) needs { std.Unsafe, Focus,
-    std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.ax.Accessibility, macos.apps.Apps, macos.windows.Windows,
+    std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.apps.Apps, macos.windows.Windows,
     skylight.windows.Windows, skylight.spaces.Spaces, ipc.service.ControlSocket, std.sys.Process, std.sys.Env, std.sys.Signals,
 } fails { Error } {
     let cmd = script(config)?
@@ -256,10 +256,11 @@ fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
     defer macos.apps.Apps.unobserve(l)
     let watches = Vec.new_linear<Watch>()
     defer stop_watches(move watches, l)
-    reconcile_watches(mut watches, l, macos.apps.Apps.running())
     let d = Daemon { level: level.clone() }
     defer d.model.reap(true)
+    defer d.model.discard_reads()
     d.refresh()?
+    reconcile_watches(mut watches, l, macos.apps.Apps.running(), d.model.responsive)
     if level == "debug" || level == "info" { std.sys.Stdio.eprintln("swm: Listening on $path") }
     if !config.is_empty() { d.startup(socket, config, signals)? }
     let fallback: u64 = if stream { 3_000_000_000 } else { 300_000_000 }
@@ -297,7 +298,6 @@ fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
         if event == .Some(.Timer(1)) || event == .Some(.Timer(2)) {
             queued = false
             macos.loop.MainLoop.cancel(l, 2)
-            reconcile_watches(mut watches, l, macos.apps.Apps.running())
             if d.reload is .Some(saved) {
                 let pid = saved.pid
                 if (try std.sys.Process.kill(pid, 0)) is .Err(_) {
@@ -305,6 +305,7 @@ fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
                 }
             }
             if (try d.refresh()) is .Err(e) { std.sys.Stdio.eprintln("swm: ${e.message()}") }
+            reconcile_watches(mut watches, l, macos.apps.Apps.running(), d.model.responsive)
             if stream { subscribe_windows(d.model) }
             let retry = Native.pressed(0, 0) != 0
             macos.loop.MainLoop.after(l, 1, if retry || d.model.scanning { 100_000_000 } else { fallback })

@@ -113,6 +113,7 @@ test "optional read-only desktop snapshot" {
         provide { Focus, std.sys.Host, macos.Live, Bridge, Native, skylight.Live } {
             if std.sys.Env.var("SWM_LIVE") != .Some("1") { return }
             let m = Manager {}
+            defer m.discard_reads()
             m.scan()?
             assert !m.displays.is_empty()
             assert !m.spaces.is_empty()

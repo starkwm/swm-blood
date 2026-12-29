@@ -1,0 +1,132 @@
+namespace swm
+
+@repr(C) @derive(Copy)
+struct WakePipe { reader: i32 = -1, writer: i32 = -1 }
+
+@derive(Copy)
+struct ScreenLink {
+    link: u64
+    target: u64
+    pipe: WakePipe
+    last: u64
+}
+
+priv fn presentation(now: u64, delta: f64) -> u64 {
+    if !(delta > 0.0 && delta <= std.f64.MAX) { return now }
+    now + (std.num.min(delta, 1.0 / 30.0) * 1.0e9).to_u64()
+}
+
+// The callback and consumer run on the main thread. Keep only the latest
+// presentation time and at most one byte in the pipe for each screen.
+@c_fn("swm_display_tick")
+priv fn display_tick(target: u64, _selector: u64, link: u64) needs { Native, macos.system.Mac } {
+    let state = Native.extra(target)
+    let now = macos.system.uptime_ns()
+    let time = Native.seconds(link, macos.system.Mac.selector(c"targetTimestamp"))
+    let process = macos.system.Mac.send(macos.system.Mac.class(c"NSProcessInfo"), macos.system.Mac.selector(c"processInfo"))
+    let delta = time - Native.seconds(process, macos.system.Mac.selector(c"systemUptime"))
+    if macos.system.word(state, 1) == 0 {
+        if Native.wake(macos.system.word(state, 0).to_i32(), c"x", 1) != 1 { return }
+    }
+    macos.system.set_word(state, 1, presentation(now, delta))
+}
+
+fn ScreenLink.open(l: macos.loop.Loop, display: u32) -> Option<ScreenLink> needs { Native, Bridge, macos.system.Mac, macos.loop.MainLoop } {
+    let pool = macos.system.Mac.pool_push()
+    defer macos.system.Mac.pool_pop(pool)
+    let screens = macos.system.Mac.send(macos.system.Mac.class(c"NSScreen"), macos.system.Mac.selector(c"screens"))
+    let key = macos.system.ns_string(c"NSScreenNumber")
+    let screen: u64 = 0
+    for i in 0..macos.system.Mac.send(screens, macos.system.Mac.selector(c"count")) {
+        let s = macos.system.Mac.send_word(screens, macos.system.Mac.selector(c"objectAtIndex:"), i)
+        let desc = macos.system.Mac.send(s, macos.system.Mac.selector(c"deviceDescription"))
+        let number = macos.system.Mac.send_word(desc, macos.system.Mac.selector(c"objectForKey:"), key)
+        if macos.system.Mac.send(number, macos.system.Mac.selector(c"unsignedIntValue")).to_u32() == display { screen = s; break }
+    }
+    if screen == 0 { return .None }
+    let selector = macos.system.Mac.selector(c"advance:")
+    let cls = macos.system.Mac.class(c"SwmBloodDisplayTarget")
+    if cls == 0 {
+        cls = macos.system.Mac.class_new(macos.system.Mac.class(c"NSObject"), c"SwmBloodDisplayTarget", 0)
+        if cls == 0 || macos.system.Mac.class_method(cls, selector, Native.display_callback(), c"v@:@") == 0 { return .None }
+        macos.system.Mac.class_register(cls)
+    }
+    let pipe = WakePipe {}
+    if Native.pipe(mut pipe) != 0 { return .None }
+    let target = macos.system.Mac.class_instance(cls, 16)
+    let link = Bridge.init(screen, macos.system.Mac.selector(c"displayLinkWithTarget:selector:"), target, selector)
+    if link == 0 || (try macos.loop.MainLoop.watch(l, pipe.reader)) is .Err(_) {
+        if link != 0 { Bridge.perform(link, macos.system.Mac.selector(c"invalidate")) }
+        Bridge.perform(target, macos.system.Mac.selector(c"release"))
+        let _ = Native.close_fd(pipe.reader)
+        let _ = Native.close_fd(pipe.writer)
+        return .None
+    }
+    macos.system.set_word(Native.extra(target), 0, pipe.writer.to_u64())
+    let runloop = macos.system.Mac.send(macos.system.Mac.class(c"NSRunLoop"), macos.system.Mac.selector(c"mainRunLoop"))
+    Native.set_rate(link, macos.system.Mac.selector(c"setPreferredFrameRateRange:"), FrameRate { minimum: 30.0, maximum: 60.0, preferred: 60.0 })
+    Native.attach(link, macos.system.Mac.selector(c"addToRunLoop:forMode:"), runloop, macos.system.default_mode())
+    let _ = macos.system.Mac.send(link, macos.system.Mac.selector(c"retain"))
+    .Some(ScreenLink { link, target, pipe, last: macos.system.uptime_ns() })
+}
+
+fn ScreenLink.close(s: ScreenLink, l: macos.loop.Loop) needs { Native, Bridge, macos.system.Mac, macos.loop.MainLoop } {
+    Bridge.perform(s.link, macos.system.Mac.selector(c"invalidate"))
+    Bridge.perform(s.link, macos.system.Mac.selector(c"release"))
+    Bridge.perform(s.target, macos.system.Mac.selector(c"release"))
+    macos.loop.MainLoop.unwatch(l, s.pipe.reader)
+    let _ = Native.close_fd(s.pipe.reader)
+    let _ = Native.close_fd(s.pipe.writer)
+}
+
+fn ScreenLink.consume(mut s: ScreenLink) -> Option<u64> needs { Native, macos.system.Mac } {
+    let state = Native.extra(s.target)
+    let time = macos.system.word(state, 1)
+    if time == 0 { return .None }
+    let byte: u8 = 0
+    if Native.drain(s.pipe.reader, mut byte, 1) != 1 { return .None }
+    macos.system.set_word(state, 1, 0)
+    s.last = macos.system.uptime_ns()
+    .Some(time)
+}
+
+struct Links { active: Map<u32, ScreenLink> = Map.new(), fallback: Set<u32> = Set.new() }
+
+fn Links.update(mut links: Links, l: macos.loop.Loop, m: Manager) -> Map<u32, u64> needs { Native, Bridge, macos.system.Mac, macos.loop.MainLoop } {
+    let wanted = Set.new<u32>()
+    for id in m.animations.keys_view() {
+        if m.animations.get_view(id) is .Some(a) { let _ = wanted.insert(a.window.display) }
+    }
+    let now = macos.system.uptime_ns()
+    let times = Map.new<u32, u64>()
+    let active = Map.new<u32, ScreenLink>()
+    let fallback = Set.new<u32>()
+    for display in wanted.items_view() {
+        let link = links.active.remove(display)
+        if link.is_none() && !links.fallback.contains(display) { link = ScreenLink.open(l, display) }
+        if link is .Some(s) {
+            let session = s
+            if session.consume() is .Some(time) { times.insert(display, time) }
+            if session.last + 2_000_000_000 > now {
+                active.insert(display, session)
+                continue
+            }
+            session.close(l)
+        }
+        let _ = fallback.insert(display)
+        if now >= (m.next_frame.get(display) ?? 0) { times.insert(display, now + 16_666_667) }
+    }
+    links.stop(l)
+    links.active = move active
+    links.fallback = move fallback
+    times
+}
+
+fn Links.stop(mut links: Links, l: macos.loop.Loop) needs { Native, Bridge, macos.system.Mac, macos.loop.MainLoop } {
+    for id in links.active.keys_view() { if links.active.lookup(id) is .Some(s) { s.close(l) } }
+    links.active.clear()
+    links.fallback.clear()
+}
+
+@repr(C) @derive(Copy)
+struct FrameRate { minimum: f32, maximum: f32, preferred: f32 }

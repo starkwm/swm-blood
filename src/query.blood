@@ -76,7 +76,7 @@ priv fn Manager.window_json(m: Manager, w: Window) -> std.json.Value {
     let state = match w.reason {
         "" => "tiled"
         "pending" => "pending"
-        "minimized" | "native-fullscreen" => "excluded"
+        "minimized" | "native-fullscreen" | "unsupported-subrole" | "not-movable" => "excluded"
         _ => "floating"
     }
     obj.push("tiling", string(state))

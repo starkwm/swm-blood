@@ -26,7 +26,7 @@ fn mutation(w: Window, r: macos.Rect, op: u64) -> FrameJob fails { Error } {
 }
 
 fn Manager.enqueue(mut m: Manager, move jobs: Vec<FrameJob>) needs { macos.system.Mac } fails { Error } {
-    if m.actions.len() >= 512 { fail .Message("Window action queue full.") }
+    if m.actions.len() >= 512 { fail .Internal("Window action queue full.") }
     m.actions.push(Action { jobs: move jobs, receipt: m.receipt.clone(), deadline: macos.system.uptime_ns() + 2_000_000_000 })
     m.receipt = .None
 }
@@ -68,7 +68,7 @@ fn Manager.pump(mut m: Manager, socket: ipc.service.Socket) needs { Native, maco
                 if reply.transfer is .Some(t) && !t.confirmed() { ok = false }
                 let response = if ok { ipc.message.ControlResponse.success() }
                     else { ipc.message.ControlResponse.failure(if expired { "Window action timed out." } else { "Window action failed." }) }
-                ipc.service.ControlSocket.reply(socket, reply.id, wire_reply(reply.wire_id, response))
+                ipc.service.ControlSocket.reply(socket, reply.id, wire_reply(reply.wire_id, response, "internalError"))
                 action.receipt = .None
             } else if done && !ok { std.sys.Stdio.eprintln("swm: Could not apply window action.") }
         }

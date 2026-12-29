@@ -173,3 +173,23 @@ test "an expired worker retains its PID until completion without blocking anothe
         assert m.actions[1].batch.is_none() && m.actions[2].batch.is_some()
     }
 }
+
+test "Swift IPC distinguishes malformed requests, unknown commands and failed operations" {
+    let future = std.json.Value.parse(r#"{"id":"abc","version":2,"command":{"future":{}}}"#)?
+    let .Err(e) = try decode_request(future) else { assert false; return }
+    assert e.code() == "unsupportedCommand"
+    let bad = std.json.Value.parse(r#"{"id":"abc","version":1,"command":{"future":{}}}"#)?
+    let .Err(version) = try decode_request(bad) else { assert false; return }
+    assert version.code() == "invalidRequest"
+    let reply = wire_reply("abc", ipc.message.ControlResponse.failure("Timed out"), "internalError")
+    let result = reply.response.value ?? .Null
+    assert result.get("errorCode")? == string("internalError") && result.get("id")? == string("abc")
+}
+
+test "command names suggest close matches and help resolves the specific action" {
+    let .Err(e) = try check_name("window", "focu") else { assert false; return }
+    assert e.message().contains("Did you mean 'focus'?")
+    assert usage(["help", "window", "move"])? == usage(["window", "move", "--help"])?
+    assert usage(["window", "move", "-h"])?.contains("--absolute")
+    assert expand_options(["--space=current", "label=chat"]) == ["--space", "current", "label=chat"]
+}

@@ -1,51 +1,50 @@
 namespace swm
 
-const DOMAINS: Vec<str> = ["start", "reload", "window", "display", "space", "config", "rule", "query"]
-
-fn choices(domain: str) -> str {
-    match domain {
-        "window" => "focus warp minimize unminimize move resize grid float swap split-ratio toggle-split swap-split"
-        "display" => "focus"
-        "space" => "activate"
-        "config" => std.text.join(SETTINGS, " ")
-        "query" => "display displays space spaces window windows"
-        "rule" => "add list clear remove"
-        "start" => "--config --log-level"
-        "reload" => "--config"
-        _ => std.text.join(DOMAINS, " ")
-    }
-}
-
 fn completion(shell: str) -> str fails { Error } {
-    let all = choices("")
-    let lines: Vec<str> = []
-    if shell == "fish" {
-        lines.push("complete -c swm -f -n '__fish_use_subcommand' -a '$all'")
-        for domain in DOMAINS {
-            lines.push("complete -c swm -f -n '__fish_seen_subcommand_from $domain' -a '${choices(domain)}'")
-        }
-    } else if shell == "bash" || shell == "zsh" {
-        let bash = shell == "bash"
-        if !bash { lines.push("#compdef swm") }
-        lines.push("_swm() {")
-        lines.push("  local opts='$all'")
-        lines.push(if bash { r#"  case "${COMP_WORDS[1]}" in"# } else { r#"  case "${words[2]}" in"# })
-        for domain in DOMAINS { lines.push("    $domain) opts='${choices(domain)}' ;;") }
-        lines.push("  esac")
-        lines.push(if bash { r#"  COMPREPLY=( $(compgen -W "$opts" -- "${COMP_WORDS[COMP_CWORD]}") )"# } else { r#"  compadd -- ${=opts}"# })
-        lines.push("}")
-        lines.push(if bash { "complete -F _swm swm" } else { "compdef _swm swm" })
-    } else { fail .Message("Expected bash, fish or zsh.") }
-    std.text.join(lines, "\n")
+    let script = shell_script(shell)
+    if script.is_empty() { fail .Usage("Expected bash, fish or zsh.") }
+    script
 }
 
-fn usage(args: Vec<str>) -> str {
-    let domain = args.get_cloned(if args.get_cloned(0) == .Some("help") { 1 } else { 0 }) ?? ""
-    if !DOMAINS.contains(domain) { return USAGE.clone() }
-    let lines: Vec<str> = []
-    for line in USAGE.split("\n") {
-        if line.starts_with("swm $domain ") || (domain == "rule" && line.starts_with("    manage")) || (domain == "start" && line.starts_with("swm [start]")) ||
-            (domain == "config" && line.starts_with("    ")) { lines.push(line.clone()) }
+priv fn distance(a: str, b: str) -> u64 {
+    if a.len() > b.len() + 2 || b.len() > a.len() + 2 { return 3 }
+    let row: Vec<u64> = []
+    for j in 0..=b.len() { row.push(j) }
+    for i in 0..a.len() {
+        let next: Vec<u64> = [i + 1]
+        for j in 0..b.len() {
+            let cost: u64 = if a.byte(i) == b.byte(j) { 0 } else { 1 }
+            next.push(std.num.min(row[j] + cost, std.num.min(row[j + 1], next[j]) + 1))
+        }
+        row = move next
     }
-    std.text.join(lines, "\n")
+    row[b.len()]
+}
+
+fn check_name(path: str, name: str) fails { Error } {
+    let names = subcommands(path).split(" ")
+    if names.contains(name) { return }
+    let matches: Vec<str> = []
+    let closest = ""
+    let best: u64 = 3
+    for candidate in names {
+        if candidate.starts_with(name) || candidate.split("-").contains(name) { matches.push(candidate.clone()) }
+        let score = distance(name, candidate)
+        if score < best { closest = candidate.clone(); best = score }
+    }
+    if matches.len() == 1 { closest = matches[0].clone() }
+    let command = if path == "" { "swm" } else { "swm $path" }
+    let hint = if closest == "" { "" } else { " Did you mean '$closest'?" }
+    fail .Usage("Unknown subcommand '$name' for '$command'.$hint\n  See '$command --help' for available subcommands.")
+}
+
+fn usage(args: Vec<str>) -> str fails { Error } {
+    let key = ""
+    for word in args {
+        if word == "help" { continue }
+        if word.starts_with("-") || subcommands(key).is_empty() { break }
+        check_name(key, word)?
+        key = if key.is_empty() { word.clone() } else { "$key $word" }
+    }
+    help_page(key)
 }

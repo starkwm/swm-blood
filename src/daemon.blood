@@ -194,6 +194,7 @@ fn Daemon.poll(mut d: Daemon, socket: ipc.service.Socket, delay: u64) needs { st
             .Request { id, request } => {
                 let envelope = request.value.clone() ?? std.json.Value.Null
                 let wire_id = member(envelope, "id").as_str() ?? ""
+                let code = "invalidRequest"
                 let response = try {
                     let request = decode_request(envelope)?
                     if request.command == "space" || request.command == "window" || request.command == "display" || request.command == "query" { d.refresh()? }
@@ -202,15 +203,15 @@ fn Daemon.poll(mut d: Daemon, socket: ipc.service.Socket, delay: u64) needs { st
                     }
                     let output = d.dispatch(request)?
                     ipc.message.ControlResponse.with_value(.Str { value: output })
-                } catch { e => ipc.message.ControlResponse.failure(e.message()) }
+                } catch { e => { code = e.code(); ipc.message.ControlResponse.failure(e.message()) } }
                 d.model.receipt = .None
                 if d.model.actions.any({ a => a.receipt is .Some(r) && r.id == id }) { continue }
                 if d.submitted is .Some(transfer) {
                     d.pending.push(Confirmation { id, wire_id, transfer: transfer.clone(), deadline: macos.system.uptime_ns() + 2_000_000_000 })
                     d.submitted = .None
-                } else { ipc.service.ControlSocket.reply(socket, id, wire_reply(wire_id, response)) }
+                } else { ipc.service.ControlSocket.reply(socket, id, wire_reply(wire_id, response, code)) }
             }
-            .InvalidRequest { id, error } => ipc.service.ControlSocket.reply(socket, id, wire_reply("", ipc.message.ControlResponse.failure(error)))
+            .InvalidRequest { id, error } => ipc.service.ControlSocket.reply(socket, id, wire_reply("", ipc.message.ControlResponse.failure(error), "invalidRequest"))
             _ => {}
         }
     }

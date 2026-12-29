@@ -81,4 +81,4 @@ Filters are app and title regular expressions and exact bundle-id matches. Use `
 
 Swift and Blood use version 2 newline-delimited JSON on the per-user Unix socket. The daemon holds a POSIX record lock for its lifetime. Stop the existing daemon before switching implementations. Both clients can issue commands to the same daemon, including reload scripts that pass a transaction token to child processes.
 
-Generate completions with `swm --generate-completion-script fish`, `swm --generate-completion-script bash` or `swm --generate-completion-script zsh`. Blood suggests commands and subcommands. Its help text, diagnostics and completions differ from Swift Argument Parser.
+Generate completions with `swm --generate-completion-script fish`, `swm --generate-completion-script bash` or `swm --generate-completion-script zsh`. Blood embeds command help and completions generated from the Swift CLI. Refresh them with `python3 tools/update_cli.py` after building the sibling Swift checkout. The Blood binary has no runtime dependency on Swift. Validation messages may differ.

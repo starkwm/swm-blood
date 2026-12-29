@@ -109,7 +109,7 @@ fn Manager.reap(mut m: Manager, wait: bool) needs { std.sys.Stdio, Native, macos
     for pid in pids { m.finish_batch(pid, wait) }
 }
 
-fn Manager.tick(mut m: Manager) needs { std.sys.Stdio, Native, macos.system.Mac } {
+fn Manager.tick(mut m: Manager, times: Map<u32, u64>) needs { std.sys.Stdio, Native, macos.system.Mac } {
     m.reap(false)
     let now = macos.system.uptime_ns()
     let finished: Vec<u32> = []
@@ -122,10 +122,11 @@ fn Manager.tick(mut m: Manager) needs { std.sys.Stdio, Native, macos.system.Mac 
             finished.push(id)
             continue
         }
-        if w.cached || m.writing(w.pid) || m.workers.contains(w.pid) || (m.next_frame.get(w.display) ?? 0) > now { continue }
+        if w.cached || m.writing(w.pid) || m.workers.contains(w.pid) { continue }
+        let .Some(time) = times.lookup(w.display) else { continue }
         let interval = if (try m.display(w.display)) is .Ok(d) { d.interval } else { 16_666_667 }
         due.insert(w.display, now + interval)
-        let r = if m.motion.duration == 0.0 { a.target } else { a.frame(now + interval) }
+        let r = if m.motion.duration == 0.0 { a.target } else { a.frame(std.num.max(a.start, time)) }
         let jobs = batches.remove(w.pid) ?? []
         jobs.push(FrameJob { pid: w.pid, id, x: r.x, y: r.y, width: r.width, height: r.height, generation: a.start, token: if w.token is .Some(token) { token.to_i64() } else { -1 } })
         batches.insert(w.pid, jobs)

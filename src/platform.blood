@@ -1,6 +1,16 @@
 namespace swm
 
 shareable extern service Native {
+    @c_symbol("swm_display_tick")
+    fn display_callback() -> std.ffi.CFn<fn(u64, u64, u64)>
+    fn extra(target: u64) -> u64 = "object_getIndexedIvars"
+    fn seconds(link: u64, selector: u64) -> f64 = "objc_msgSend"
+    fn set_rate(link: u64, selector: u64, move rate: FrameRate) = "objc_msgSend"
+    fn attach(link: u64, selector: u64, runloop: u64, mode: u64) = "objc_msgSend"
+    fn pipe(mut ends: WakePipe) -> i32 = "pipe"
+    fn wake(fd: i32, byte: std.ffi.CStr, count: u64) -> i64 = "write"
+    fn drain(fd: i32, mut byte: u8, count: u64) -> i64 = "read"
+    fn close_fd(fd: i32) -> i32 = "close"
     fn uid() -> u32 = "getuid"
     fn euid() -> u32 = "geteuid"
     fn lock(fd: i32, operation: i32, length: i64) -> i32 = "lockf"

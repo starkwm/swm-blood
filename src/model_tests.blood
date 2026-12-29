@@ -314,3 +314,24 @@ test "rule transfers require exclusive membership and expire on timeout or repla
     assert (try t.awaiting(w, 10)) is .Err(_)
     assert matches_display("ab012345-6789-4321-aaaa-bbbbbbabcdef", 2, "AB012345-6789-4321-AAAA-BBBBBBABCDEF")
 }
+
+test "display links wake the main loop with a bounded presentation time" {
+    assert presentation(500, -0.1) == 500
+    assert presentation(500, 0.5) == 33_333_833
+    provide { std.Unsafe } {
+        provide { std.sys.Host, macos.Live, Bridge, Native, skylight.Live } {
+            if std.sys.Env.var("SWM_LIVE") != .Some("1") { return }
+            let m = Manager {}
+            defer m.discard_reads()
+            m.scan()?
+            let l = macos.loop.MainLoop.open()?
+            defer macos.loop.MainLoop.close(move l)
+            let .Some(link) = ScreenLink.open(l, m.displays[0].id) else { assert false; return }
+            defer link.close(l)
+            let start = macos.system.uptime_ns()
+            assert macos.loop.MainLoop.next(l, .Some(2_000_000_000))? == .Some(.Ready(link.pipe.reader))
+            assert (link.consume() ?? 0) >= start
+            assert link.consume().is_none()
+        }
+    }
+}

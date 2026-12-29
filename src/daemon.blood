@@ -270,6 +270,8 @@ fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
     if level == "debug" || level == "info" { std.sys.Stdio.eprintln("swm: Listening on $path") }
     if !config.is_empty() { d.startup(socket, config, signals)? }
     let fallback: u64 = if stream { 3_000_000_000 } else { 300_000_000 }
+    let links = Links {}
+    defer links.stop(l)
     let monitor = PointerMonitor {}
     defer monitor.stop()
     let queued = false
@@ -280,8 +282,9 @@ fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
         if !d.model.workers.is_empty() { d.model.reap(false) }
         d.poll(socket, 0)?
         if d.model.motion.follow == "off" && monitor.attempted { monitor.stop() }
+        let times = links.update(l, d.model)
         if !d.model.animations.is_empty() || d.model.motion.follow != "off" {
-            if !d.model.animations.is_empty() { d.model.tick() }
+            if !d.model.animations.is_empty() { d.model.tick(times) }
             if Native.pressed(0, 0) == 0 {
                 if d.model.motion.follow != "off" && monitor.changed() { d.model.follow_pointer() }
             }

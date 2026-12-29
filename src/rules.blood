@@ -164,7 +164,7 @@ priv fn validate_grid(text: str) fails { Error } {
 }
 
 // Keep a receipt per action so a later manual move survives the next desktop scan.
-fn Manager.apply_placements(mut m: Manager) needs { Native, std.sys.Stdio, Bridge, macos.system.Mac } {
+fn Manager.apply_placements(mut m: Manager, dragging: Set<u32>) needs { Native, std.sys.Stdio, Bridge, macos.system.Mac } {
     let completed = Map.new<u32, Placement>()
     let moving = Map.new<u32, Transfer>()
     for i in 0..m.windows.len() {
@@ -172,7 +172,7 @@ fn Manager.apply_placements(mut m: Manager) needs { Native, std.sys.Stdio, Bridg
         let desired = placement(m.rules, w)
         let done = m.placed.get(w.id) ?? Placement {}
         if desired.display.is_empty() && desired.space.is_empty() && desired.grid_spec.is_empty() { continue }
-        if w.cached {
+        if w.cached || dragging.contains(w.id) {
             if m.rule_moves.lookup(w.id) is .Some(t) { moving.insert(w.id, t) }
             completed.insert(w.id, done)
             continue

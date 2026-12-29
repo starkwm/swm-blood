@@ -283,3 +283,21 @@ test "a hidden Dock's edge is returned to the usable area" {
     let right = macos.Rect { x: -100.0, y: 50.0, width: 996.0, height: 774.0 }
     assert reclaim_dock(right, frame, .Some(dock_edge("right"))) == macos.Rect { x: -100.0, y: 50.0, width: 1000.0, height: 774.0 }
 }
+
+test "focus cycles from the desktop and keeps float order across focus changes" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            let m = fixture()
+            let _ = m.plan(0)
+            assert m.cycled(0, "next", true)?.id == 42
+            assert (try m.cycled(42, "prev", true)) is .Err(_)
+            let w = m.windows[0].clone()
+            w.id = 43
+            w.resizable = false
+            m.windows.push(w)
+            let _ = m.plan(0)
+            assert m.cycled(0, "prev", true)?.id == 43
+            assert m.cycled(43, "next", true)?.id == 42
+        }
+    }
+}

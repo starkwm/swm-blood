@@ -166,7 +166,8 @@ fn Manager.plan(mut m: Manager, insertion: u32) -> Map<u32, macos.Rect> needs { 
             layout.minimum.clear()
             for w in m.windows {
                 if w.space() != space.id || w.display != d.id { continue }
-                if w.reason.is_empty() && w.visible { ids.push(w.id) }
+                if w.visible && (w.reason.is_empty() || (space.settings.layout == "float" &&
+                    (w.reason == "float-layout" || w.reason == "rule" || w.reason == "manual"))) { ids.push(w.id) }
                 else if w.minimized || !w.visible || !w.has_ax {
                     for leaf in layout.leaves {
                         if leaf.id == w.id {

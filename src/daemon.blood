@@ -52,10 +52,9 @@ fn Daemon.transaction(mut d: Daemon, args: Vec<str>) -> str needs { macos.system
 }
 
 fn Daemon.reflow(mut d: Daemon, insertion: u32) needs { std.sys.Stdio, Bridge, Native, macos.system.Mac } {
-    if !d.dragging.is_empty() { return }
     if !d.model.rules.is_empty() || !d.model.placed.is_empty() {
         d.model.classify()
-        d.model.apply_placements()
+        d.model.apply_placements(d.dragging)
     }
     let frames = d.model.plan(insertion)
     let cancel: Vec<u32> = []
@@ -67,7 +66,7 @@ fn Daemon.reflow(mut d: Daemon, insertion: u32) needs { std.sys.Stdio, Bridge, N
     for i in 0..d.model.windows.len() {
         let w = d.model.windows[i].clone()
         let .Some(r) = frames.lookup(w.id) else { continue }
-        if w.cached || r == w.frame { continue }
+        if d.dragging.contains(w.id) || w.cached || r == w.frame { continue }
         attempted.insert(w.id, r)
         if d.refused.lookup(w.id) == .Some(r) { continue }
         if (try d.model.arrange(w, r)) is .Err(e) {
@@ -96,11 +95,7 @@ fn Daemon.refresh(mut d: Daemon) needs {
             }
         }
     }
-    if !d.dragging.is_empty() {
-        d.model.classify()
-        d.refused.clear()
-        return
-    }
+    for id in d.dragging.items_view() { let _ = d.refused.remove(id) }
     d.model.learn(d.refused)
     d.reflow(previous)
 }
@@ -275,8 +270,8 @@ fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
         d.poll(socket, 0)?
         if d.model.motion.follow == "off" && monitor.attempted { monitor.stop() }
         if !d.model.animations.is_empty() || d.model.motion.follow != "off" {
+            if !d.model.animations.is_empty() { d.model.tick() }
             if Native.pressed(0, 0) == 0 {
-                if !d.model.animations.is_empty() { d.model.tick() }
                 if d.model.motion.follow != "off" && monitor.changed() { d.model.follow_pointer() }
             }
         }

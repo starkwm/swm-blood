@@ -54,6 +54,38 @@ fn Manager.select(m: Manager, target: str) -> Window fails { Error } {
     m.window(id.to_u32())?
 }
 
+fn Manager.cycled(m: Manager, source: u32, direction: str, fallback: bool) -> Window fails { Error } {
+    let space = m.active
+    let display: u32 = 0
+    if (try m.window(source)) is .Ok(w) {
+        space = w.space()
+        display = w.display
+    }
+    let s = m.spaces[m.space_index(space)?]
+    if display == 0 {
+        for d in m.displays { if d.current == space { display = d.id; break } }
+    }
+    let l = s.layouts.get(display) ?? Layout {}
+    let ids: Vec<u32> = []
+    for leaf in l.leaves { if !l.hidden.contains(leaf.id) { ids.push(leaf.id) } }
+    if s.settings.layout == "float" {
+        let fixed: Vec<u32> = []
+        for w in m.windows {
+            if w.display == display && w.space() == space && w.visible && w.reason == "not-resizable" { fixed.push(w.id) }
+        }
+        fixed.sort_by { a, b => a.cmp(b) }
+        for id in fixed { ids.push(id) }
+    }
+    for i in 0..ids.len() {
+        if source == ids[i] {
+            if ids.len() < 2 { fail .Message("No other window to cycle.") }
+            return m.window(ids[cycle(i, ids.len(), direction)])?
+        }
+    }
+    if !fallback || ids.is_empty() { fail .Message("No available window to cycle.") }
+    m.window(if direction == "next" { ids[0] } else { ids[ids.len() - 1] })?
+}
+
 fn Manager.neighbour(m: Manager, w: Window, target: str, tiled_only: bool) -> Window fails { Error } {
     let candidates: Vec<Candidate> = []
     let ids: Vec<u32> = []
@@ -68,14 +100,8 @@ fn Manager.neighbour(m: Manager, w: Window, target: str, tiled_only: bool) -> Wi
         if !other.visible || other.minimized { continue }
         if tiled_only && !ids.contains(other.id) { continue }
         candidates.push(Candidate { id: other.id, frame: other.frame })
-        if !tiled_only && !ids.contains(other.id) && other.display == w.display { ids.push(other.id) }
     }
-    if target == "next" || target == "prev" {
-        for j in 0..ids.len() {
-            if ids[j] == w.id { return m.window(ids[cycle(j, ids.len(), target)])? }
-        }
-        fail .Message("Window is outside the layout.")
-    }
+    if target == "next" || target == "prev" { return m.cycled(w.id, target, false)? }
     m.window(nearest(w.frame, target, candidates)?)?
 }
 
@@ -186,6 +212,10 @@ fn Manager.focus_display(m: Manager, target: str) needs { std.Unsafe, Focus, Nat
 
 fn Manager.command(mut m: Manager, action: str, move args: Vec<str>) needs { std.sys.Stdio, std.Unsafe, Focus, Native, macos.system.Mac, macos.apps.Apps } fails { Error } {
     if action == "focus" || action == "warp" || action == "minimize" || action == "unminimize" {
+        if action == "focus" && args.len() == 1 && (args[0] == "next" || args[0] == "prev") {
+            focus_window(m.cycled(m.focus, args[0], true)?)?
+            return
+        }
         if action == "focus" && args.contains("master") {
             let selected = m.select(take_option(mut args, "--window")? ?? "")?
             if args.len() != 1 { fail invalid() }

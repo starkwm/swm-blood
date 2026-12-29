@@ -64,11 +64,10 @@ fn Animation.frame(a: Animation, now: u64) -> macos.Rect {
     }
 }
 
-fn Manager.arrange(mut m: Manager, w: Window, target: macos.Rect) needs { std.sys.Stdio, Native, macos.system.Mac } fails { Error } {
+fn Manager.arrange(mut m: Manager, w: Window, target: macos.Rect) needs { macos.system.Mac } fails { Error } {
     if m.motion.duration == 0.0 || reduce_motion() {
         let _ = m.animations.remove(w.id)
-        m.finish_batch(w.pid, true)
-        place(w, target)?
+        m.place(w, target)?
         return
     }
     if m.animations.get_view(w.id) is .Some(a) {
@@ -97,7 +96,7 @@ fn Manager.follow_pointer(mut m: Manager) needs { std.Unsafe, Focus, std.sys.Std
     let .Ok(w) = try m.window(hit.id) else { return }
     if w.cached || !w.has_ax || !w.visible || w.minimized { return }
     if m.motion.follow == "autoraise" {
-        if (try focus_window(w)) is .Err(e) { std.sys.Stdio.eprintln("swm: ${e.message()}") }
+        if (try m.focus_window(w)) is .Err(e) { std.sys.Stdio.eprintln("swm: ${e.message()}") }
     } else {
         let previous: u32 = if (try m.window(m.focus)) is .Ok(old) && old.pid == w.pid { old.id } else { 0 }
         if !focus_hit(hit, previous) { std.sys.Stdio.eprintln("swm: Cannot focus window without raising.") }

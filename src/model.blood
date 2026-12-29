@@ -45,6 +45,8 @@ struct Window {
 fn Window.space(w: Window) -> u64 { w.spaces.get_cloned(0) ?? 0 }
 
 struct Manager {
+    actions: Vec<Action> = []
+    receipt: Option<Receipt> = .None
     responsive: Set<i32> = Set.new()
     reads: Map<i32, ReadJob> = Map.new()
     rule_moves: Map<u32, Transfer> = Map.new()

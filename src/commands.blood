@@ -181,18 +181,18 @@ fn Manager.geometry(m: Manager, w: Window, action: str, move args: Vec<str>) -> 
     r
 }
 
-fn focus_window(w: Window) needs { Native, macos.system.Mac, macos.apps.Apps } fails { Error } {
+fn Manager.focus_window(mut m: Manager, w: Window) needs { macos.system.Mac, macos.apps.Apps } fails { Error } {
     if w.cached || !w.has_ax { fail .Message("Window is awaiting Accessibility.") }
     if w.minimized { fail .Message("Window is minimized.") }
     if !macos.apps.Apps.activate(w.pid) { fail .Message("Cannot activate application.") }
-    focus_element(w)?
+    m.enqueue([mutation(w, w.frame, RAISE)?])?
 }
 
 fn contains_point(r: macos.Rect, p: macos.Point) -> bool {
     p.x >= r.x && p.x < r.max_x() && p.y >= r.y && p.y < r.max_y()
 }
 
-fn Manager.focus_display(m: Manager, target: str) needs { std.Unsafe, Focus, Native, macos.system.Mac, macos.apps.Apps } fails { Error } {
+fn Manager.focus_display(mut m: Manager, target: str) needs { std.Unsafe, Focus, Native, macos.system.Mac, macos.apps.Apps } fails { Error } {
     let current = m.current_display()
     let d = if target == "mouse" {
         let p = cursor()
@@ -202,7 +202,7 @@ fn Manager.focus_display(m: Manager, target: str) needs { std.Unsafe, Focus, Nat
     } else { m.target_display(current, target)? }
     if d.id == current { return }
     for w in m.windows {
-        if w.visible && !w.minimized && w.display == d.id { focus_window(w)?; return }
+        if w.visible && !w.minimized && w.display == d.id { m.focus_window(w)?; return }
     }
     warp(d.frame)?
     let point = macos.Point { x: d.frame.x + d.frame.width / 2.0, y: d.frame.y + d.frame.height / 2.0 }
@@ -210,16 +210,16 @@ fn Manager.focus_display(m: Manager, target: str) needs { std.Unsafe, Focus, Nat
     if !focus_hit(hit, 0) { fail .Message("Cannot focus display.") }
 }
 
-fn Manager.command(mut m: Manager, action: str, move args: Vec<str>) needs { std.sys.Stdio, std.Unsafe, Focus, Native, macos.system.Mac, macos.apps.Apps } fails { Error } {
+fn Manager.command(mut m: Manager, action: str, move args: Vec<str>) needs { std.Unsafe, Focus, Native, macos.system.Mac, macos.apps.Apps } fails { Error } {
     if action == "focus" || action == "warp" || action == "minimize" || action == "unminimize" {
         if action == "focus" && args.len() == 1 && (args[0] == "next" || args[0] == "prev") {
-            focus_window(m.cycled(m.focus, args[0], true)?)?
+            m.focus_window(m.cycled(m.focus, args[0], true)?)?
             return
         }
         if action == "focus" && args.contains("master") {
             let selected = m.select(take_option(mut args, "--window")? ?? "")?
             if args.len() != 1 { fail invalid() }
-            focus_window(m.neighbour(selected, "master", true)?)?
+            m.focus_window(m.neighbour(selected, "master", true)?)?
             return
         }
         if args.len() > 1 || (args.is_empty() && (action == "focus" || action == "unminimize")) { fail invalid() }
@@ -234,7 +234,7 @@ fn Manager.command(mut m: Manager, action: str, move args: Vec<str>) needs { std
             }
             m.neighbour(m.window(start)?, target, false)?
         }
-        if action == "focus" { focus_window(w)? }
+        if action == "focus" { m.focus_window(w)? }
         else if action == "warp" {
             if !w.visible || w.minimized { fail .Message("Window is not visible.") }
             let d = m.display(w.display)?
@@ -244,7 +244,7 @@ fn Manager.command(mut m: Manager, action: str, move args: Vec<str>) needs { std
             if !visible.is_valid() { fail .Message("Window is off screen.") }
             let center = macos.Point { x: w.frame.x + w.frame.width / 2.0, y: w.frame.y + w.frame.height / 2.0 }
             warp(if contains_point(d.frame, center) { w.frame } else { visible })?
-        } else { minimize(w, action == "minimize")? }
+        } else { m.enqueue([mutation(w, w.frame, if action == "minimize" { MINIMIZE } else { RESTORE })?])? }
         return
     }
     let selector = take_option(mut args, "--window")? ?? ""
@@ -267,10 +267,7 @@ fn Manager.command(mut m: Manager, action: str, move args: Vec<str>) needs { std
                 let other = m.neighbour(w, args[0], false)?
                 let _ = m.animations.remove(w.id)
                 let _ = m.animations.remove(other.id)
-                m.finish_batch(w.pid, true)
-                m.finish_batch(other.pid, true)
-                place(w, other.frame)?
-                place(other, w.frame)?
+                m.enqueue([mutation(w, other.frame, WRITE_FRAME)?, mutation(other, w.frame, WRITE_FRAME)?])?
             } else { m.edit_layout(w, action, args)? }
         }
         "move" | "resize" | "grid" => {
@@ -280,8 +277,7 @@ fn Manager.command(mut m: Manager, action: str, move args: Vec<str>) needs { std
             let target = m.geometry(base, action, move args)?
             if transfer_display {
                 let _ = m.animations.remove(w.id)
-                m.finish_batch(w.pid, true)
-                place(w, target)?
+                m.place(w, target)?
             } else { m.arrange(w, target)? }
         }
         _ => fail invalid()

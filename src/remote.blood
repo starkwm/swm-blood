@@ -53,7 +53,7 @@ priv fn finish_pass(mut s: RemoteScan, missing: Set<u32>) {
     }
 }
 
-fn token_bytes(pid: i32, token: u64) -> std.bytes.Bytes {
+priv fn token_bytes(pid: i32, token: u64) -> std.bytes.Bytes {
     let bytes = std.bytes.Bytes.new()
     bytes.push_u32_le(pid.to_u32())
     bytes.push_u32_le(0)
@@ -63,7 +63,7 @@ fn token_bytes(pid: i32, token: u64) -> std.bytes.Bytes {
 }
 
 // The caller releases the element. A token always yields one, even for a dead object.
-fn remote_element(pid: i32, token: u64) -> u64 needs { Native, macos.system.Mac } {
+priv fn remote_element(pid: i32, token: u64) -> u64 needs { Native, macos.system.Mac } {
     let data = Native.data(0, token_bytes(pid, token).view_of())
     if data == 0 { return 0 }
     defer macos.system.Mac.release(data)

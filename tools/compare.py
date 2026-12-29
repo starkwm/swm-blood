@@ -115,6 +115,15 @@ def compare_cli(reference):
     for shell in ("fish", "bash", "zsh"):
         check(["--generate-completion-script", shell])
     errors = ["windo", "help windo", "window focs", "config ga 6", "config bogus", "version"]
+    errors.extend([
+        "start --log-level verbose", "start --log-level", "window focus 0", "window focus",
+        "window grid 0 1 0 0 1 1", "window move 1", "window resize 1", "window move abc 2",
+        "query window 4294967296", "query display 0", "query windows --display 0",
+        "config layout bogus", "config gap bad", "config master-ratio 2", "space activate 0",
+        "window swap --window 1 next", "query windows --space 1 --display 2",
+        "query windows --window 4294967296", "window grid 1 1 1 1 1", "window focus left foo",
+        "config preserve-split bad", "window float bad", "display focus bad",
+    ])
     for command in errors:
         check(command.split())
     print(f"{len(paths)} help pages, 3 completion scripts and {len(errors)} CLI errors matched")

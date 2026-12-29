@@ -1,0 +1,71 @@
+namespace swm
+
+fn usage_error(path: str, message: str) -> Error {
+    .Usage("$message\nUsage: ${synopsis(path)}\n  See 'swm $path --help' for more information.")
+}
+
+fn argument_error(path: str, label: str, value: Option<str>) -> Error {
+    let key = "$path $label"
+    let message = if value is .Some(v) { "The value '$v' is invalid for '$label'${argument_choices(key)}" }
+        else if label.starts_with("--") { "Missing value for '$label'" }
+        else { "Missing expected argument '$label'" }
+    usage_error(path, "$message\nHelp:  $label  ${argument_help(key)}")
+}
+
+// Only diagnose a rejected request. The wire encoder owns validation.
+fn diagnose(path: str, args: Vec<str>, cause: Error) -> Error {
+    let values: Vec<str> = []
+    let option = ""
+    let selectors: u64 = 0
+    for arg in args {
+        if !option.is_empty() {
+            selectors += 1
+            if option.starts_with("--window ") && (std.num.parse_u64(arg) ?? 0) > 4294967295 {
+                return argument_error(path, option, .Some(arg.clone()))
+            }
+            if (option.starts_with("--display ") ||
+                option.starts_with("--space ") || option.starts_with("--window ")) &&
+                (try number(arg)) is .Err(_) && arg != "current" && arg != "recent" && arg != "next" && arg != "prev" {
+                if arg == "0" && path.starts_with("query ") {
+                    return usage_error(path, if option.starts_with("--display ") { "Display index must be positive." } else { "Space index must be positive." })
+                }
+                return argument_error(path, option, .Some(arg.clone()))
+            }
+            option = ""
+        } else if arg.starts_with("--") {
+            if arg == "--absolute" && (path == "window move" || path == "window resize") { continue }
+            option = option_label("$path $arg")
+            if option.is_empty() { return usage_error(path, "Unknown option '$arg'") }
+        } else { values.push(arg.clone()) }
+    }
+    if !option.is_empty() { return argument_error(path, option, .None) }
+    if path.starts_with("query ") && selectors > 1 { return usage_error(path, "Only one query selector can be provided.") }
+    if path == "window swap" && selectors > 0 && (values.contains("next") || values.contains("prev")) {
+        return usage_error(path, "next and prev swap the focused window; omit --window.")
+    }
+    if path == "window move" && values.len() < 2 {
+        return usage_error(path, if args.len() == 1 { "Coordinate mode requires both x and y." }
+            else { "Choose exactly one mode: x y, --display <target>, or --space <target>." })
+    }
+    if path == "window grid" || path == "window resize" || path == "window move" {
+        let count: u64 = if path == "window grid" { 6 } else { 2 }
+        for i in 0..count {
+            let label = positional_label("$path $i")
+            if i >= values.len() { return argument_error(path, label, .None) }
+            if (try integer(values[i])) is .Err(_) { return argument_error(path, label, values.get_cloned(i)) }
+        }
+        if path == "window grid" && values.len() == 6 { return usage_error(path, "Grid columns and rows must be at least 1.") }
+    }
+    if path.ends_with("-ratio") && values.len() == 1 && !signed(values[0]) && (try std.num.parse_f64(values[0])) is .Ok(n) && (n < 0.1 || n > 0.9) {
+        let name = if path == "config master-ratio" { "Master" } else { "Split" }
+        return usage_error(path, "$name ratio must be between 0.1 and 0.9.")
+    }
+    if values.get_cloned(0) == .Some("0") {
+        if path == "space activate" || path == "query space" { return usage_error(path, "Space index must be positive.") }
+        if path == "query display" { return usage_error(path, "Display index must be positive.") }
+    }
+    let label = positional_label("$path 0")
+    if !label.is_empty() && values.len() <= 1 { return argument_error(path, label, values.get_cloned(0)) }
+    if values.len() > 1 { return usage_error(path, "Unexpected argument '${values[values.len()-1]}'") }
+    usage_error(path, cause.message())
+}

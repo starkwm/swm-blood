@@ -49,7 +49,7 @@ fn send(path: str, cmd: str, args: Vec<str>) -> str needs { macos.system.Mac, st
     obj.push("id", string(id))
     obj.push("version", num(2))
     let command = try { wire_command(cmd, args)? } catch {
-        e => fail .Usage("${e.message()}\n  See 'swm $cmd ${args[0]} --help' for usage.")
+        e => fail diagnose("$cmd ${args[0]}", args.slice(1, args.len()), e)
     }
     obj.push("command", command)
     if std.sys.Env.var("SWM_RELOAD_TOKEN") is .Some(token) && !token.is_empty() { obj.push("transaction", string(token)) }
@@ -98,11 +98,15 @@ fn run(input: Vec<str>) -> str needs { std.Unsafe, Focus,
     if cmd == "start" || cmd == "reload" || cmd == "-c" || cmd == "--config" || cmd == "--log-level" {
         let start: u64 = if !args.is_empty() && (cmd == "start" || cmd == "reload") { 1 } else { 0 }
         let rest = args.slice(start, args.len())
-        let level = if cmd == "reload" { "info" } else { take_option(mut rest, "--log-level")? ?? "info" }
+        let level = if cmd == "reload" { "info" } else {
+            try { take_option(mut rest, "--log-level")? ?? "info" } catch {
+                e => fail diagnose("start", args.slice(start, args.len()), e)
+            }
+        }
         let levels: Vec<str> = ["debug", "info", "warn", "error"]
-        if !levels.contains(level) { fail invalid() }
+        if !levels.contains(level) { fail argument_error("start", "--log-level <log-level>", .Some(level)) }
         let explicit = !rest.is_empty()
-        if explicit && (rest.len() != 2 || (rest[0] != "-c" && rest[0] != "--config")) { fail invalid() }
+        if explicit && (rest.len() != 2 || (rest[0] != "-c" && rest[0] != "--config")) { fail diagnose(if cmd == "reload" { "reload" } else { "start" }, rest, invalid()) }
         let config = rest.get_cloned(1) ?? std.path.join(home, ".config/swm/swmrc")
         let exists = try { std.sys.Fs.exists(config)? } catch { _ => fail .Message("Cannot inspect $config.") }
         if !exists && (explicit || cmd == "reload") { fail .Message("Configuration not found: $config") }

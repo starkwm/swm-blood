@@ -24,6 +24,7 @@ fn Settings.inset(s: Settings, r: macos.Rect) -> macos.Rect {
 
 fn grid(r: macos.Rect, gap: f64, v: [i64]) -> macos.Rect fails { Error } {
     if v.len() != 6 || v[0] < 1 || v[1] < 1 { fail .Message("Expected columns rows x y width height.") }
+    if !r.is_valid() { fail .Message("Grid does not fit.") }
     let x = std.num.clamp(v[2], 0, v[0] - 1)
     let y = std.num.clamp(v[3], 0, v[1] - 1)
     let w = std.num.clamp(v[4], 1, v[0] - x)

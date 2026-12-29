@@ -1,0 +1,98 @@
+namespace swm
+
+priv fn box_at(x: f64, y: f64, width: f64, height: f64) -> macos.Rect {
+    macos.Rect { x, y, width, height }
+}
+
+test "Swift regression display transfers use both visible frames and clamp offscreen placement" {
+    let src = box_at(0.0, 0.0, 1200.0, 900.0)
+    let dst = box_at(1200.0, 0.0, 1600.0, 1200.0)
+    assert transfer(box_at(400.0, 200.0, 400.0, 300.0), src, dst) == box_at(1800.0, 300.0, 400.0, 300.0)
+    assert transfer(box_at(-200.0, 1000.0, 400.0, 300.0), src, dst) == box_at(1200.0, 900.0, 400.0, 300.0)
+    let small = box_at(1200.0, 0.0, 800.0, 600.0)
+    assert transfer(box_at(0.0, 0.0, 900.0, 700.0), src, small) == small
+    let usable = box_at(1200.0, 24.0, 1200.0, 876.0)
+    assert transfer(src, src, usable) == usable
+    assert transfer(box_at(0.0, 312.0, 400.0, 300.0), box_at(0.0, 24.0, 1200.0, 876.0),
+        box_at(1200.0, 0.0, 1200.0, 900.0)) == box_at(1200.0, 300.0, 400.0, 300.0)
+}
+
+test "Swift regression grid spans include internal gaps and clamp both axes" {
+    let r = box_at(-30.0, 10.0, 300.0, 300.0)
+    assert grid(r, 15.0, [3,3,0,0,1,1])? == box_at(-30.0, 10.0, 90.0, 90.0)
+    assert grid(r, 15.0, [3,3,1,1,2,2])? == box_at(75.0, 115.0, 195.0, 195.0)
+    let b = box_at(0.0, 0.0, 300.0, 120.0)
+    assert grid(b, 0.0, [3,2,99,99,99,0])? == box_at(200.0, 60.0, 100.0, 60.0)
+    assert grid(b, 0.0, [3,2,-1,-2,0,-3])? == box_at(0.0, 0.0, 100.0, 60.0)
+    assert grid(b, 200.0, [3,2,0,0,3,2])? == b
+    assert (try grid(b, 200.0, [3,2,0,0,1,2])) is .Err(_)
+    assert (try grid(box_at(0.0, 0.0, 0.0, 120.0), 0.0, [1,1,0,0,1,1])) is .Err(_)
+}
+
+test "Swift regression master tiles end flush on a negative origin display" {
+    let l = Layout {}
+    l.sync([1,2,3,4], 0, 0.5)
+    let f = l.frames(box_at(-301.0, 25.0, 301.0, 202.0), Settings { layout: "master", gap: 5 })
+    assert f.get(1)? == box_at(-301.0, 25.0, 148.0, 202.0)
+    assert f.get(2)? == box_at(-148.0, 25.0, 148.0, 64.0)
+    assert f.get(3)? == box_at(-148.0, 94.0, 148.0, 64.0)
+    assert f.get(4)? == box_at(-148.0, 163.0, 148.0, 64.0)
+}
+
+test "Swift regression dwindle follows the longer edge and rounds a half point once" {
+    let l = Layout {}
+    l.sync([1,2,3,4], 0, 0.5)
+    let f = l.frames(box_at(0.0, 0.0, 1000.0, 800.0), Settings { layout: "dwindle", gap: 10 })
+    assert f.get(1)? == box_at(0.0, 0.0, 495.0, 800.0)
+    assert f.get(2)? == box_at(505.0, 0.0, 495.0, 395.0)
+    assert f.get(3)? == box_at(505.0, 405.0, 243.0, 395.0)
+    assert f.get(4)? == box_at(758.0, 405.0, 242.0, 395.0)
+    l.sync([1,2,3], 0, 0.5)
+    let g = l.frames(box_at(-200.0, 20.0, 400.0, 800.0), Settings { layout: "dwindle" })
+    assert g.get(1)? == box_at(-200.0, 20.0, 400.0, 400.0)
+    assert g.get(2)? == box_at(-200.0, 420.0, 200.0, 400.0)
+    assert g.get(3)? == box_at(0.0, 420.0, 200.0, 400.0)
+}
+
+test "Swift regression native fullscreen preserves master order while neighbours expand" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            let m = fixture()
+            m.spaces[0].settings.layout = "master"
+            m.spaces[1].fullscreen = true
+            m.spaces[1].normal = false
+            m.windows.push(Window { id: 43, pid: 11, app: "Finder", display: 7, spaces: [10], frame: screen() })
+            let original = m.plan(0)
+            m.windows[0].spaces = [20]
+            assert m.plan(0).get(43)? == screen()
+            m.windows[0].spaces = [10]
+            m.windows[0].fullscreen = true
+            assert m.plan(0).get(43)? == screen()
+            m.windows[0].fullscreen = false
+            assert m.plan(0).get(42)? == original.get(42)?
+        }
+    }
+}
+
+test "Swift regression dialog rules respect manual float and multi-Space exclusions" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            let m = fixture()
+            m.spaces[0].settings.layout = "dwindle"
+            m.windows[0].dialog = true
+            m.windows[0].title = "Settings"
+            assert m.plan(0).is_empty()
+            assert m.windows[0].reason == "dialog"
+            let _ = m.rule("add", ["title=^Settings$", "manage=on"])?
+            assert m.plan(0).get(42)? == screen()
+            m.manual.insert(42, true)
+            let _ = m.rule("clear", [])?
+            let _ = m.rule("add", ["app=Finder", "manage=on"])?
+            assert m.plan(0).is_empty()
+            assert m.windows[0].reason == "manual"
+            m.windows[0].spaces = [10,20]
+            assert m.plan(0).is_empty()
+            assert m.query("window", ["42"])?.contains("multiple-spaces")
+        }
+    }
+}

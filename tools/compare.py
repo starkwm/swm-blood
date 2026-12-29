@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import socket
@@ -16,6 +17,11 @@ query space 2
 query display 1
 query windows --display 2
 query spaces --window 37
+query windows --window 4294967295
+query displays --space 1
+query spaces --display 1
+query window 42
+query windows --display=2
 query windows --space 1
 config gap
 config gap -3
@@ -41,6 +47,11 @@ display focus mouse
 display focus 2
 window focus master
 window focus next
+window focus recent
+window focus prev
+window focus down
+window focus up
+window focus right
 window focus 7
 window focus left
 window warp
@@ -58,6 +69,8 @@ window split-ratio +0.05
 window move --window recent -10 16
 window move --display 2
 window move --space prev
+window resize -20 30
+window move --absolute -200 10
 window resize --absolute 500 400
 window grid 3 3 1 1 3 3""".splitlines()
 
@@ -83,7 +96,32 @@ def capture(binary, listener, command):
             raise RuntimeError((binary, command, proc.communicate()))
 
 
+def compare_cli(reference):
+    def check(args):
+        def run(binary):
+            result = subprocess.run([binary, *args], capture_output=True, timeout=3)
+            return result.returncode, result.stdout, result.stderr
+
+        expected = run(reference)
+        actual = run("./swm")
+        assert actual == expected, (args, expected, actual)
+        return expected[1].decode()
+
+    paths = [[]]
+    for path in paths:
+        page = check([*path, "--help"])
+        if "SUBCOMMANDS:" in page:
+            paths.extend([*path, name] for name in re.findall(r"^  ([a-z][a-z-]*)  +", page, re.M))
+    for shell in ("fish", "bash", "zsh"):
+        check(["--generate-completion-script", shell])
+    errors = ["windo", "help windo", "window focs", "config ga 6", "config bogus", "version"]
+    for command in errors:
+        check(command.split())
+    print(f"{len(paths)} help pages, 3 completion scripts and {len(errors)} CLI errors matched")
+
+
 def compare(reference):
+    compare_cli(reference)
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp, socket.socket(socket.AF_UNIX) as server:
         server.bind(f"{tmp}/test.sock")
         server.listen()

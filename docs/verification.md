@@ -2,7 +2,7 @@
 
 Run `make parity` from the Blood checkout with the Swift repository at `../swm`. This needs Python 3.9 or later, the Swift build tools, a logged-in macOS desktop and access to the pinned dependencies. Keep the display and Space arrangement stable during the comparison.
 
-The check builds a disposable copy of Swift with a private socket path and a read-only snapshot command. It compares both clients’ JSON and standard output against a temporary listener. Request IDs vary between calls. The listener echoes each ID. No captured window commands go to a window manager.
+The check builds a disposable copy of Swift with a private socket path and a read-only snapshot command. It walks the Swift help tree and compares help text, shell completions, typo diagnostics and exit codes byte for byte. It compares both clients’ JSON and standard output against a temporary listener. Request IDs vary between calls. The listener echoes each ID. No captured window commands go to a window manager.
 
 Next, both clients talk to a Blood control socket backed by a simulated desktop. Each runs a reload script that invokes the other client. The check verifies settings, rule replacement on commit and restoration after failure. It also compares live display and Space queries from the two implementations. This comparison excludes Space window lists because the Swift snapshot skips application discovery.
 

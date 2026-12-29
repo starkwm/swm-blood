@@ -58,7 +58,7 @@ fn Manager.cycled(m: Manager, source: u32, direction: str, fallback: bool) -> Wi
     let space = m.active
     let display: u32 = 0
     if (try m.window(source)) is .Ok(w) {
-        space = w.space()
+        space = w.desktop
         display = w.display
     }
     let s = m.spaces[m.space_index(space)?]
@@ -71,7 +71,8 @@ fn Manager.cycled(m: Manager, source: u32, direction: str, fallback: bool) -> Wi
     if s.settings.layout == "float" {
         let fixed: Vec<u32> = []
         for w in m.windows {
-            if w.display == display && w.space() == space && w.visible && w.reason == "not-resizable" { fixed.push(w.id) }
+            if w.display == display && w.desktop == space && w.visible && !w.minimized &&
+                (w.reason == "not-resizable" || w.reason == "dialog") { fixed.push(w.id) }
         }
         fixed.sort_by { a, b => a.cmp(b) }
         for id in fixed { ids.push(id) }

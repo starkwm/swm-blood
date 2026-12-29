@@ -168,7 +168,7 @@ fn Manager.classify(mut m: Manager) needs { Bridge, macos.system.Mac } {
                 settings = space.settings.clone()
             }
         }
-        if desktops == 1 && !resolved { w.desktop = 0 }
+        if desktops != 1 || !resolved { w.desktop = 0 }
         w.reason = reason(w, desktops, fullscreen, m.manual.lookup(w.id), management(m.rules, w), settings)
     }
 }

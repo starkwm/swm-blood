@@ -138,7 +138,7 @@ fn reason(w: Window, desktops: u64, fullscreen: bool, manual: Option<bool>, mana
     if w.display == 0 { return "pending" }
     if desktops > 1 { return "multiple-spaces" }
     if w.fullscreen || (desktops == 0 && fullscreen) { return "native-fullscreen" }
-    if desktops == 0 { return "pending" }
+    if w.desktop == 0 { return "pending" }
     if w.dialog && managed != .Some(true) { return "dialog" }
     if w.minimized { return "minimized" }
     if manual == .Some(true) { return "manual" }
@@ -150,6 +150,7 @@ fn reason(w: Window, desktops: u64, fullscreen: bool, manual: Option<bool>, mana
 fn Manager.classify(mut m: Manager) needs { Bridge, macos.system.Mac } {
     for w in mut m.windows {
         w.desktop = 0
+        let resolved = false
         let desktops: u64 = 0
         let fullscreen = false
         let settings = m.defaults.clone()
@@ -158,10 +159,14 @@ fn Manager.classify(mut m: Manager) needs { Bridge, macos.system.Mac } {
             if space.fullscreen { fullscreen = true }
             if space.normal {
                 desktops += 1
+                for display in m.displays {
+                    if display.id == w.display && belongs(space, display) { resolved = true }
+                }
                 w.desktop = space.id
                 settings = space.settings.clone()
             }
         }
+        if desktops == 1 && !resolved { w.desktop = 0 }
         w.reason = reason(w, desktops, fullscreen, m.manual.lookup(w.id), management(m.rules, w), settings)
     }
 }
@@ -178,11 +183,11 @@ fn Manager.plan(mut m: Manager, insertion: u32) -> Map<u32, macos.Rect> needs { 
             layout.hidden.clear()
             layout.minimum.clear()
             for w in m.windows {
-                let native = w.reason == "native-fullscreen"
-                if !native && (w.desktop != space.id || w.display != d.id) { continue }
-                if !native && w.visible && (w.reason.is_empty() || (space.settings.layout == "float" &&
+                let retain = w.reason == "native-fullscreen" || w.reason == "pending"
+                if !retain && (w.desktop != space.id || w.display != d.id) { continue }
+                if !retain && w.visible && (w.reason.is_empty() || (space.settings.layout == "float" &&
                     (w.reason == "float-layout" || w.reason == "rule" || w.reason == "manual"))) { ids.push(w.id) }
-                else if native || w.minimized || !w.visible || !w.has_ax {
+                else if retain || w.minimized || !w.visible {
                     for leaf in layout.leaves {
                         if leaf.id == w.id {
                             ids.push(w.id)

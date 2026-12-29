@@ -93,6 +93,10 @@ fn selection(v: str) -> std.json.Value fails { Error } {
     unary("id", num(id))
 }
 
+fn float_mode(value: str) -> str fails { Error } {
+    match value { "on" => "float", "off" => "tile", "toggle" => "toggle", _ => fail invalid() }
+}
+
 fn wire_window(action: str, move args: Vec<str>) -> std.json.Value fails { Error } {
     let selector = take_option(mut args, "--window")? ?? ""
     let selected = selection(selector)?
@@ -140,7 +144,7 @@ fn wire_window(action: str, move args: Vec<str>) -> std.json.Value fails { Error
         if DIRECTIONS.contains(v) { return binary("swap", selected, string(v)) }
     }
     if action == "float" {
-        let mode = match v { "on" => "float", "off" => "tile", "toggle" => "toggle", _ => fail invalid() }
+        let mode = float_mode(v)?
         return binary("layout", selected, string(mode))
     }
     if action == "split-ratio" { return binary("splitRatio", selected, wire_change(v, true)?) }

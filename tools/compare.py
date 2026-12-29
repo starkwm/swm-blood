@@ -58,6 +58,7 @@ window warp
 window warp recent
 window minimize
 window unminimize 7
+window float on
 window float off
 window float toggle --window 7
 window swap master
@@ -86,7 +87,10 @@ def capture(binary, listener, command):
                 request = json.loads(conn.makefile().readline())
                 key = request.pop("id")
                 assert key
-                response = dict(id=key, ok=True, message="[]")
+                message = "[]"
+                if command.startswith("window float "):
+                    message = {"on": "float", "off": "tile", "toggle": "toggle"}[command.split()[2]]
+                response = dict(id=key, ok=True, message=message)
                 conn.sendall((json.dumps(response) + "\n").encode())
             out, err = proc.communicate(timeout=3)
             assert proc.returncode == 0, (command, err)

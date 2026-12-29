@@ -202,7 +202,7 @@ fn Manager.plan(mut m: Manager, insertion: u32) -> Map<u32, macos.Rect> needs { 
                 }
                 if m.minimum.lookup(w.id) is .Some(size) { layout.minimum.insert(w.id, size) }
             }
-            layout.sync(ids, insertion, space.settings.split)
+            layout.sync(ids, if layout.hidden.contains(insertion) { 0 } else { insertion }, space.settings.split)
             let targets = layout.frames(d.usable, space.settings)
             for id in ids {
                 if targets.lookup(id) is .Some(r) { frames.insert(id, r) }

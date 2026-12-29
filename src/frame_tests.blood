@@ -1,0 +1,33 @@
+namespace swm
+
+service FrameTrace { fn writes() -> Vec<f64> }
+
+// Record the position or width and refuse the second write.
+layer RefusingWriter: FrameWriter, FrameTrace {
+    let trace: std.sync.Shared<std.sync.Mutex<Vec<f64>>> = std.sync.Shared.new_mutex<Vec<f64>>([])
+    fn position(_el: u64, point: macos.Point) -> bool {
+        trace.with_mutex { mut t => t.push(point.x); t.len() != 2 }
+    }
+    fn resize(_el: u64, size: macos.Size) -> bool {
+        trace.with_mutex { mut t => t.push(size.width); t.len() != 2 }
+    }
+    fn writes() -> Vec<f64> { trace.with_mutex { mut t => t.clone() } }
+}
+
+test "animated growth rolls back position while shrinking and direct writes restore size" {
+    let small = macos.Rect { x: -20.0, y: 0.0, width: 200.0, height: 100.0 }
+    let large = macos.Rect { x: -50.0, y: 0.0, width: 180.0, height: 300.0 }
+    provide { RefusingWriter } {
+        assert (try apply_frame(1, small, large, true)) is .Err(_)
+        assert FrameTrace.writes() == [-50.0, 180.0, -20.0]
+    }
+    provide { RefusingWriter } {
+        assert (try apply_frame(1, small, large, false)) is .Err(_)
+        assert FrameTrace.writes() == [180.0, -50.0, 200.0]
+    }
+    provide { RefusingWriter } {
+        let tiny = macos.Rect { x: -10.0, y: 0.0, width: 120.0, height: 80.0 }
+        assert (try apply_frame(1, small, tiny, true)) is .Err(_)
+        assert FrameTrace.writes() == [120.0, -10.0, 200.0]
+    }
+}

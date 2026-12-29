@@ -22,6 +22,21 @@ struct FrameJob {
 @derive(Copy)
 struct Batch { group: u64, buffer: u64, count: u64 }
 
+priv fn apply_frame(el: u64, current: macos.Rect, target: macos.Rect, animated: bool) needs { FrameWriter } fails { Error } {
+    let resize = target.size() != current.size()
+    let reposition = target.origin() != current.origin()
+    if animated && reposition && (target.width > current.width || target.height > current.height) {
+        if !FrameWriter.position(el, target.origin()) { fail .Internal("Cannot move window.") }
+        if FrameWriter.resize(el, target.size()) { return }
+        if !FrameWriter.position(el, current.origin()) { fail .Internal("Cannot resize window or restore position.") }
+        fail .Internal("Cannot resize window.")
+    }
+    if resize && !FrameWriter.resize(el, target.size()) { fail .Internal("Cannot resize window.") }
+    if !reposition || FrameWriter.position(el, target.origin()) { return }
+    if resize && !FrameWriter.resize(el, current.size()) { fail .Internal("Cannot move window or restore size.") }
+    fail .Internal("Cannot move window.")
+}
+
 @c_fn("swm_apply_frames")
 priv fn apply_frames(buffer: u64) needs { macos.system.Mac, Native } {
     let pool = macos.system.Mac.pool_push()
@@ -43,8 +58,9 @@ priv fn apply_frames(buffer: u64) needs { macos.system.Mac, Native } {
         let .Ok(el) = try find_element(w) else { continue }
         defer macos.system.Mac.release(el)
         let .Some(original) = read_frame(el) else { continue }
-        w.frame = original
-        if (try apply_frame(el, w, target)) is .Err(_) { continue }
+        // Direct actions use generation zero. Animation jobs carry their start time.
+        let result = provide { FrameWriter.Live } { try apply_frame(el, original, target, job.generation != 0) }
+        if result is .Err(_) { continue }
         let .Some(actual) = read_frame(el) else { continue }
         job.actual_width = actual.width
         job.actual_height = actual.height

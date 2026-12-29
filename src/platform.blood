@@ -355,17 +355,19 @@ fn minimize(w: Window, value: bool) needs { macos.system.Mac, Native } fails { E
     if !set_attribute(el, "AXMinimized", flag_value) { fail .Internal("Cannot change minimized state.") }
 }
 
-fn apply_frame(el: u64, w: Window, r: macos.Rect) needs { macos.system.Mac } fails { Error } {
-    let resize = r.size() != w.frame.size()
-    if resize && !set_size(el, r.size()) { fail .Internal("Cannot resize window.") }
-    if r.origin() == w.frame.origin() { return }
-    let p = macos.system.Mac.ax_value_create_point(1, macos.system.CPoint { x: r.x, y: r.y })
-    if p != 0 {
+service FrameWriter {
+    fn position(el: u64, point: macos.Point) -> bool
+    fn resize(el: u64, size: macos.Size) -> bool
+}
+
+layer FrameWriter.Live: FrameWriter needs { macos.system.Mac } {
+    fn position(el: u64, point: macos.Point) -> bool {
+        let p = macos.system.Mac.ax_value_create_point(1, macos.system.CPoint { x: point.x, y: point.y })
+        if p == 0 { return false }
         defer macos.system.Mac.release(p)
-        if set_attribute(el, "AXPosition", p) { return }
+        set_attribute(el, "AXPosition", p)
     }
-    if resize && !set_size(el, w.frame.size()) { fail .Internal("Cannot move window or restore size.") }
-    fail .Internal("Cannot move window.")
+    fn resize(el: u64, size: macos.Size) -> bool { set_size(el, size) }
 }
 
 priv fn set_size(el: u64, size: macos.Size) -> bool needs { macos.system.Mac } {

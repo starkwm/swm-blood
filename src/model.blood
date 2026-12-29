@@ -24,6 +24,7 @@ struct Window {
     pid: i32
     app: str
     bundle: str = ""
+    missing_title: bool = false
     title: str = ""
     subrole: str = "AXStandardWindow"
     frame: macos.Rect

@@ -120,6 +120,7 @@ test "optional read-only desktop snapshot" {
             assert m.displays[0].usable.is_valid()
             assert m.displays[0].current != 0
             let _ = hit_test(cursor())
+            let _ = m.query_snapshot("windows", [], window_info())?
             std.sys.Stdio.eprintln("Read ${m.displays.len()} displays, ${m.spaces.len()} spaces, ${m.windows.len()} windows.")
         }
     }

@@ -139,11 +139,15 @@ fn attribute(element: u64, key: str) -> u64 needs { macos.system.Mac } {
 }
 
 fn text_attribute(element: u64, key: str) -> str needs { macos.system.Mac } {
+    optional_text(element, key) ?? ""
+}
+
+priv fn optional_text(element: u64, key: str) -> Option<str> needs { macos.system.Mac } {
     let value = attribute(element, key)
-    if value == 0 { return "" }
+    if value == 0 { return .None }
     defer macos.system.Mac.release(value)
-    if macos.system.Mac.type_id(value) != macos.system.Mac.string_type_id() { return "" }
-    macos.system.text_of(value) ?? ""
+    if macos.system.Mac.type_id(value) != macos.system.Mac.string_type_id() { return .None }
+    macos.system.text_of(value)
 }
 
 priv fn flag(element: u64, key: str) -> bool needs { macos.system.Mac } {
@@ -224,10 +228,11 @@ fn Manager.collect(mut m: Manager, app: macos.apps.App) -> bool needs { macos.sy
 fn Manager.adopt(mut m: Manager, el: u64, id: u32, app: macos.apps.App, token: Option<u64>) -> bool needs { macos.system.Mac } {
     let .Some(frame) = read_frame(el) else { return false }
     if !frame.is_valid() { return false }
+    let title = optional_text(el, "AXTitle")
     m.windows.push(Window {
         id, pid: app.pid, app: app.name.clone(), bundle: app.bundle_id.clone() ?? "", token
         frame, display: 0
-        title: text_attribute(el, "AXTitle"), subrole: text_attribute(el, "AXSubrole")
+        missing_title: title.is_none(), title: title ?? "", subrole: text_attribute(el, "AXSubrole")
         minimized: flag(el, "AXMinimized"), fullscreen: flag(el, "AXFullScreen")
         movable: settable(el, "AXPosition"), resizable: settable(el, "AXSize"), dialog: is_dialog(el)
     })

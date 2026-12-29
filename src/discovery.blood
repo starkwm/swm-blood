@@ -9,6 +9,7 @@ struct Observation {
     y: f64
     width: f64
     height: f64
+    missing_title: bool = false
     title: str
     subrole: str
     minimized: bool
@@ -83,7 +84,7 @@ fn Probe.read(mut p: Probe) needs { macos.system.Mac, Native } {
     for w in m.windows {
         p.windows.push(Observation {
             id: w.id, x: w.frame.x, y: w.frame.y, width: w.frame.width, height: w.frame.height
-            title: w.title.clone(), subrole: w.subrole.clone(), minimized: w.minimized, fullscreen: w.fullscreen
+            missing_title: w.missing_title, title: w.title.clone(), subrole: w.subrole.clone(), minimized: w.minimized, fullscreen: w.fullscreen
             movable: w.movable, resizable: w.resizable, dialog: w.dialog, token: w.token
         })
     }
@@ -214,7 +215,7 @@ fn Manager.read_apps(mut m: Manager, apps: Vec<macos.apps.App>, candidates: Map<
             m.windows.push(Window {
                 id: w.id, pid, app: job.app.name.clone(), bundle: job.app.bundle_id.clone() ?? ""
                 frame: r, display: owner(m.displays, r), spaces, visible: visible.contains(w.id)
-                title: w.title.clone(), subrole: w.subrole.clone(), minimized: w.minimized, fullscreen: w.fullscreen
+                missing_title: w.missing_title, title: w.title.clone(), subrole: w.subrole.clone(), minimized: w.minimized, fullscreen: w.fullscreen
                 movable: w.movable, resizable: w.resizable, dialog: w.dialog, token: w.token
             })
         }

@@ -1,0 +1,38 @@
+namespace swm
+
+struct WindowInfo {
+    title: Option<str> = .None
+    layer: Option<i32> = .None
+}
+
+// Query all Spaces only when a client asks for window metadata.
+fn window_info() -> Map<u32, WindowInfo> needs { macos.system.Mac } {
+    let info = Map.new<u32, WindowInfo>()
+    let list = macos.system.Mac.window_list_copy(0, 0)
+    if list == 0 { return info }
+    defer macos.system.Mac.release(list)
+    let name = macos.system.cf_string("kCGWindowName")
+    if name == 0 { return info }
+    defer macos.system.Mac.release(name)
+    let number = macos.system.symbol_value(macos.system.Mac.window_number_symbol())
+    let layer = macos.system.symbol_value(macos.system.Mac.window_layer_symbol())
+    if number == 0 || layer == 0 { return info }
+    for i in 0..macos.system.Mac.array_count(list) {
+        let row = macos.system.Mac.array_value(list, i)
+        let key = macos.system.Mac.dict_value(row, number)
+        let id: i64 = 0
+        if key == 0 || macos.system.Mac.number_get_i64(key, 4, mut id) == 0 { continue }
+        if id < 0 { id += 4_294_967_296 }
+        if id <= 0 || id > 4_294_967_295 { continue }
+        let item = WindowInfo {}
+        let value = macos.system.Mac.dict_value(row, name)
+        if value != 0 && macos.system.Mac.type_id(value) == macos.system.Mac.string_type_id() {
+            item.title = macos.system.text_of(value)
+        }
+        let level = macos.system.Mac.dict_value(row, layer)
+        let raw: i32 = 0
+        if level != 0 && macos.system.Mac.number_get_i32(level, 3, mut raw) != 0 { item.layer = .Some(raw) }
+        info.insert(id.to_u32(), move item)
+    }
+    info
+}

@@ -113,7 +113,10 @@ fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str ne
     if d.level == "debug" { std.sys.Stdio.eprintln("swm: ${request.command} $action") }
     let rest = args.slice(1, args.len())
     match request.command {
-        "query" => return d.model.query(action, rest)?
+        "query" => {
+            if action == "windows" || action == "window" { return d.model.query_snapshot(action, rest, window_info())? }
+            return d.model.query(action, rest)?
+        }
         "config" => {
             let value = d.model.configure(action, rest)?
             if !value.is_empty() { return value }

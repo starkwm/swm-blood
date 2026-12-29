@@ -151,3 +151,20 @@ test "unresolved membership and display ownership retain leaves until a confirme
         }
     }
 }
+
+test "window queries preserve empty titles and recover missing metadata from CoreGraphics" {
+    let m = fixture()
+    let info = Map.new<u32, WindowInfo>()
+    info.insert(42, WindowInfo { title: .Some("Fallback"), layer: .Some(3) })
+    assert !m.query_snapshot("window", [], info)?.contains("Fallback")
+    m.windows[0].missing_title = true
+    m.windows[0].spaces = [99,20]
+    m.spaces[1].fullscreen = true
+    let row = m.query_snapshot("window", [], info)?
+    assert row.contains("Fallback") && row.contains("\"layer\":3") && row.contains("\"space\":2")
+    m.windows[0].spaces = [20]
+    m.windows[0].has_ax = false
+    let pending = m.query_snapshot("window", [], info)?
+    assert pending.contains("\"is-native-fullscreen\":true") && pending.contains("\"role\":null")
+    assert pending.contains("Fallback")
+}

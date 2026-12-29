@@ -53,24 +53,31 @@ priv fn Manager.space_json(m: Manager, i: u64) -> std.json.Value {
     obj.finish()
 }
 
-priv fn Manager.window_json(m: Manager, w: Window) -> std.json.Value {
+priv fn Manager.known_space(m: Manager, w: Window) -> u64 {
+    for id in w.spaces { if (try m.space_index(id)) is .Ok(_) { return id } }
+    0
+}
+
+priv fn Manager.window_json(m: Manager, w: Window, info: WindowInfo) -> std.json.Value {
     let obj = std.json.object()
     obj.push("id", num(w.id.to_u64()))
     obj.push("pid", std.json.Value.from_i64(w.pid.to_i64()))
     obj.push("app", string(w.app))
-    obj.push("title", if w.has_ax { string(w.title) } else { .Null })
+    obj.push("title", if w.has_ax && !w.missing_title { string(w.title) } else if info.title is .Some(title) { string(title) } else { .Null })
     obj.push("frame", frame_json(w.frame))
     obj.push("role", if w.has_ax { string("AXWindow") } else { .Null })
-    obj.push("subrole", if w.has_ax { string(w.subrole) } else { .Null })
+    obj.push("subrole", if w.has_ax && !w.subrole.is_empty() { string(w.subrole) } else { .Null })
     obj.push("display", if w.display == 0 { .Null } else { num(w.display.to_u64()) })
-    let index: Option<u64> = try m.space_index(w.space())
+    let index: Option<u64> = try m.space_index(m.known_space(w))
     obj.push("space", if index is .Some(i) { num(i + 1) } else { .Null })
-    obj.push("layer", if w.layer is .Some(level) { std.json.Value.from_i64(level.to_i64()) } else { .Null })
+    obj.push("layer", if info.layer is .Some(actual) { std.json.Value.from_i64(actual.to_i64()) } else if w.layer is .Some(level) { std.json.Value.from_i64(level.to_i64()) } else { .Null })
     obj.push("can-move", if w.has_ax { boolean(w.movable) } else { .Null })
     obj.push("can-resize", if w.has_ax { boolean(w.resizable) } else { .Null })
     obj.push("has-focus", if m.focus == 0 { .Null } else { boolean(w.id == m.focus) })
     obj.push("has-ax-reference", boolean(w.has_ax))
-    obj.push("is-native-fullscreen", boolean(w.fullscreen))
+    let native = false
+    for space in m.spaces { if space.id == w.space() { native = space.fullscreen } }
+    obj.push("is-native-fullscreen", boolean(native))
     obj.push("is-visible", boolean(w.visible))
     obj.push("is-minimized", boolean(w.minimized))
     let state = match w.reason {
@@ -91,6 +98,10 @@ fn Manager.current_display(m: Manager) -> u32 {
 }
 
 fn Manager.query(m: Manager, kind: str, args: Vec<str>) -> str fails { Error } {
+    m.query_snapshot(kind, args, Map.new())?
+}
+
+fn Manager.query_snapshot(m: Manager, kind: str, args: Vec<str>, info: Map<u32, WindowInfo>) -> str fails { Error } {
     let singular = !kind.ends_with("s")
     let domain = if singular { "$kind" } else { kind[0..kind.len() - 1].clone() }
     let kinds: Vec<str> = ["display", "space", "window"]
@@ -132,7 +143,7 @@ fn Manager.query(m: Manager, kind: str, args: Vec<str>) -> str fails { Error } {
                 if (target == 0 && w.id == m.focus) || target == w.id.to_u64() {
                     window = w.id
                     display = w.display
-                    space = w.space()
+                    space = m.known_space(w)
                 }
             }
         }
@@ -158,7 +169,7 @@ fn Manager.query(m: Manager, kind: str, args: Vec<str>) -> str fails { Error } {
         _ => {
             for w in m.windows {
                 if selector.is_empty() || w.id == window || (selector == "--display" && display != 0 && w.display == display)
-                    || (selector == "--space" && w.space() == space && space != 0) { rows.push(m.window_json(w)) }
+                    || (selector == "--space" && m.known_space(w) == space && space != 0) { rows.push(m.window_json(w, info.get(w.id) ?? WindowInfo {})) }
             }
         }
     }

@@ -164,6 +164,18 @@ priv fn validate_grid(text: str) fails { Error } {
 }
 
 // Keep a receipt per action so a later manual move survives the next desktop scan.
+fn matches_display(target: str, index: u64, uuid: str) -> bool {
+    target == "$index" || std.text.ascii_lower_str(target) == std.text.ascii_lower_str(uuid)
+}
+
+fn Transfer.awaiting(t: Transfer, w: Window, now: u64) -> bool fails { Error } {
+    let .Some(original) = t.window else { fail invalid() }
+    if w.pid != original.pid || w.id != original.id { fail .Message("Window was replaced.") }
+    if w.spaces.len() == 1 && w.space() == t.target { return false }
+    if now >= t.deadline { fail .Message("Space move was not confirmed.") }
+    true
+}
+
 fn Manager.apply_placements(mut m: Manager, dragging: Set<u32>) needs { Native, std.sys.Stdio, Bridge, macos.system.Mac } {
     let completed = Map.new<u32, Placement>()
     let moving = Map.new<u32, Transfer>()
@@ -172,37 +184,51 @@ fn Manager.apply_placements(mut m: Manager, dragging: Set<u32>) needs { Native, 
         let desired = placement(m.rules, w)
         let done = m.placed.get(w.id) ?? Placement {}
         if desired.display.is_empty() && desired.space.is_empty() && desired.grid_spec.is_empty() { continue }
+        if m.rule_moves.lookup(w.id) is .Some(t) && done.space == desired.space {
+            let state = try t.awaiting(w, macos.system.uptime_ns())
+            if state is .Err(e) {
+                std.sys.Stdio.eprintln("swm: rule for ${w.id}: ${e.message()}")
+                done.grid_spec = desired.grid_spec.clone()
+                completed.insert(w.id, done)
+                continue
+            }
+        }
         if w.cached || dragging.contains(w.id) {
             if m.rule_moves.lookup(w.id) is .Some(t) { moving.insert(w.id, t) }
             completed.insert(w.id, done)
             continue
         }
         if m.rule_moves.lookup(w.id) is .Some(t) && done.space == desired.space {
-            if w.space() != t.target {
+            if w.spaces.len() != 1 || w.space() != t.target {
                 moving.insert(w.id, t.clone())
                 completed.insert(w.id, done)
                 continue
             }
-            if t.frame is .Some(r) && (try place(w, r)) is .Ok(_) { m.windows[i].frame = r }
+            if t.frame is .Some(r) {
+                if (try place(w, r)) is .Ok(_) { m.windows[i].frame = r }
+                else { std.sys.Stdio.eprintln("swm: rule for ${w.id}: destination frame failed.") }
+            }
         }
-        if w.has_ax && w.visible && !w.minimized && !w.fullscreen {
+        if w.has_ax && w.visible && w.movable && w.subrole == "AXStandardWindow" && !w.minimized && !w.fullscreen {
             if desired.display != done.display || desired.space != done.space {
                 let ready = true
                 if !desired.space.is_empty() {
                     if (try m.destination(w, desired.space)) is .Ok(id) {
+                        let .Ok(t) = try m.transfer_to(w, id) else { continue }
                         if (try move_space(w, id)) is .Err(e) {
                             ready = false
                             std.sys.Stdio.eprintln("swm: rule for ${w.id}: ${e.message()}")
                         } else if w.space() != id {
                             m.windows[i].visible = false
-                            if (try m.transfer_to(w, id)) is .Ok(t) { moving.insert(w.id, t) }
+                            t.deadline = macos.system.uptime_ns() + 2_000_000_000
+                            moving.insert(w.id, t)
                         }
                     } else { ready = false }
                 } else if !desired.display.is_empty() {
                     ready = false
                     for j in 0..m.displays.len() {
                         let d = m.displays[j]
-                        if desired.display != "${j + 1}" && desired.display != d.uuid { continue }
+                        if !matches_display(desired.display, j + 1, d.uuid) { continue }
                         ready = true
                         if d.id != w.display {
                             if (try m.display(w.display)) is .Ok(src) {

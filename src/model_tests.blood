@@ -301,3 +301,16 @@ test "focus cycles from the desktop and keeps float order across focus changes" 
         }
     }
 }
+
+test "rule transfers require exclusive membership and expire on timeout or replacement" {
+    let w = fixture().window(42)?
+    let t = Transfer { window: .Some(w.clone()), owner: "Main", target: 20, deadline: 100 }
+    w.spaces = [20,10]
+    assert t.awaiting(w, 99)?
+    assert (try t.awaiting(w, 100)) is .Err(_)
+    w.spaces = [20]
+    assert !t.awaiting(w, 100)?
+    w.pid = 99
+    assert (try t.awaiting(w, 10)) is .Err(_)
+    assert matches_display("ab012345-6789-4321-aaaa-bbbbbbabcdef", 2, "AB012345-6789-4321-AAAA-BBBBBBABCDEF")
+}

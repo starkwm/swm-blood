@@ -102,6 +102,7 @@ fn move_space(w: Window, target: u64) needs { macos.system.Mac, Bridge } fails {
 }
 
 struct Transfer {
+    deadline: u64 = 0
     target: u64
     owner: str
     window: Option<Window> = .None
@@ -130,6 +131,7 @@ fn Manager.transfer_to(m: Manager, w: Window, destination: u64) -> Transfer fail
 }
 
 fn Daemon.check_available(d: Daemon, t: Transfer) fails { Error } {
+    if t.window is .Some(w) && d.model.rule_moves.contains(w.id) { fail .Message("Window is moving.") }
     for entry in d.pending {
         let old = entry.transfer
         if t.window is .Some(w) {

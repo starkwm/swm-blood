@@ -161,7 +161,7 @@ fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str ne
                 let transfer = d.model.transfer_to(w, destination)?
                 d.check_available(transfer)?
                 let _ = d.model.animations.remove(w.id)
-                d.model.finish_batch(w.pid, true)
+                if d.model.workers.contains(w.pid) || d.model.writing(w.pid) { fail .Message("Window is busy.") }
                 move_space(w, destination)?
                 d.submitted = .Some(transfer)
                 return ""
@@ -175,6 +175,7 @@ fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str ne
         }
         _ => fail invalid()
     }
+    d.model.receipt = .None
     d.refused.clear()
     let focus = d.model.focus
     d.reflow(focus)
@@ -186,6 +187,7 @@ fn Daemon.poll(mut d: Daemon, socket: ipc.service.Socket, delay: u64) needs { st
     skylight.windows.Windows, skylight.spaces.Spaces, ipc.service.ControlSocket,
 } fails { Error } {
     d.confirm(socket)
+    d.model.pump(socket)
     let events = try { ipc.service.ControlSocket.poll(socket, .Some(delay))? } catch { e => fail .Message(e.message()) }
     for event in move events {
         match move event {
@@ -195,9 +197,14 @@ fn Daemon.poll(mut d: Daemon, socket: ipc.service.Socket, delay: u64) needs { st
                 let response = try {
                     let request = decode_request(envelope)?
                     if request.command == "space" || request.command == "window" || request.command == "display" || request.command == "query" { d.refresh()? }
+                    if request.command == "window" || request.command == "display" {
+                        d.model.receipt = .Some(Receipt { id, wire_id: wire_id.clone() })
+                    }
                     let output = d.dispatch(request)?
                     ipc.message.ControlResponse.with_value(.Str { value: output })
                 } catch { e => ipc.message.ControlResponse.failure(e.message()) }
+                d.model.receipt = .None
+                if d.model.actions.any({ a => a.receipt is .Some(r) && r.id == id }) { continue }
                 if d.submitted is .Some(transfer) {
                     d.pending.push(Confirmation { id, wire_id, transfer: transfer.clone(), deadline: macos.system.uptime_ns() + 2_000_000_000 })
                     d.submitted = .None
@@ -256,7 +263,7 @@ fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
     let watches = Vec.new_linear<Watch>()
     defer stop_watches(move watches, l)
     let d = Daemon { level: level.clone() }
-    defer d.model.reap(true)
+    defer d.model.stop_writes()
     defer d.model.discard_reads()
     d.refresh()?
     reconcile_watches(mut watches, l, macos.apps.Apps.running(), d.model.responsive)
@@ -283,7 +290,7 @@ fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
             queued = true
             macos.loop.MainLoop.after(l, 2, 50_000_000)
         }
-        let delay: u64 = if !d.model.animations.is_empty() { 16_666_667 } else if !d.pending.is_empty() || d.model.motion.follow != "off" { 50_000_000 } else { 300_000_000 }
+        let delay: u64 = if !d.model.animations.is_empty() { 16_666_667 } else if !d.model.actions.is_empty() { 5_000_000 } else if !d.pending.is_empty() || d.model.motion.follow != "off" { 50_000_000 } else { 300_000_000 }
         let event = try { macos.loop.MainLoop.next(l, .Some(delay))? } catch { _ => fail .Message("Main loop failed.") }
         let dirty = match event {
             .Some(.App(_)) => true

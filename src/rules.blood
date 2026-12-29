@@ -205,7 +205,7 @@ fn Manager.apply_placements(mut m: Manager, dragging: Set<u32>) needs { Native, 
                 continue
             }
             if t.frame is .Some(r) {
-                if (try place(w, r)) is .Ok(_) { m.windows[i].frame = r }
+                if (try m.place(w, r)) is .Ok(_) { m.windows[i].frame = r }
                 else { std.sys.Stdio.eprintln("swm: rule for ${w.id}: destination frame failed.") }
             }
         }
@@ -232,7 +232,7 @@ fn Manager.apply_placements(mut m: Manager, dragging: Set<u32>) needs { Native, 
                         ready = true
                         if d.id != w.display {
                             if (try m.display(w.display)) is .Ok(src) {
-                                if (try place(w, transfer(w.frame, src.usable, d.usable))) is .Err(e) {
+                                if (try m.place(w, transfer(w.frame, src.usable, d.usable))) is .Err(e) {
                                     std.sys.Stdio.eprintln("swm: rule for ${w.id}: ${e.message()}")
                                 } else { m.windows[i].visible = false }
                             }
@@ -249,7 +249,7 @@ fn Manager.apply_placements(mut m: Manager, dragging: Set<u32>) needs { Native, 
                 done.grid_spec != desired.grid_spec && !w.reason.is_empty() && w.resizable {
                 if !desired.grid_spec.is_empty() {
                     if (try m.geometry(w, "grid", desired.grid_spec.split(":"))) is .Ok(frame) {
-                        if (try place(w, frame)) is .Ok(_) { m.windows[i].frame = frame }
+                        if (try m.place(w, frame)) is .Ok(_) { m.windows[i].frame = frame }
                     }
                 }
                 done.grid_spec = desired.grid_spec.clone()

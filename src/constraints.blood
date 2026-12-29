@@ -7,7 +7,7 @@ fn Manager.learn(mut m: Manager, attempted: Map<u32, macos.Rect>) {
     for w in m.windows {
         let size = m.minimum.get(w.id) ?? ZERO_SIZE
         if attempted.lookup(w.id) is .Some(target) {
-            if !m.animations.contains(w.id) && w.visible && !w.fullscreen && !w.minimized {
+            if !m.writing(w.pid) && !m.animations.contains(w.id) && w.visible && !w.fullscreen && !w.minimized {
                 if w.frame.width > target.width + 1.0 { size.width = std.num.max(size.width, w.frame.width) }
                 if w.frame.height > target.height + 1.0 { size.height = std.num.max(size.height, w.frame.height) }
             }

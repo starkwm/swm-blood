@@ -1,0 +1,98 @@
+namespace swm
+
+const WRITE_FRAME: u64 = 0
+const RAISE: u64 = 1
+const MINIMIZE: u64 = 2
+const RESTORE: u64 = 3
+
+struct Receipt {
+    id: ipc.server.RequestId
+    wire_id: str
+    transfer: Option<Transfer> = .None
+}
+
+struct Action {
+    jobs: Vec<FrameJob>
+    receipt: Option<Receipt>
+    deadline: u64
+    batch: Option<Batch> = .None
+}
+
+fn mutation(w: Window, r: macos.Rect, op: u64) -> FrameJob fails { Error } {
+    if !w.has_ax || w.cached { fail .Message("Window is awaiting Accessibility.") }
+    if !r.is_valid() { fail .Message("Invalid frame.") }
+    FrameJob { pid: w.pid, id: w.id, x: r.x, y: r.y, width: r.width, height: r.height,
+        token: if w.token is .Some(token) { token.to_i64() } else { -1 }, generation: 0, op }
+}
+
+fn Manager.enqueue(mut m: Manager, move jobs: Vec<FrameJob>) needs { macos.system.Mac } fails { Error } {
+    if m.actions.len() >= 512 { fail .Message("Window action queue full.") }
+    m.actions.push(Action { jobs: move jobs, receipt: m.receipt.clone(), deadline: macos.system.uptime_ns() + 2_000_000_000 })
+    m.receipt = .None
+}
+
+fn Manager.place(mut m: Manager, w: Window, r: macos.Rect) needs { macos.system.Mac } fails { Error } {
+    m.enqueue([mutation(w, r, WRITE_FRAME)?])?
+}
+
+fn Manager.writing(m: Manager, pid: i32) -> bool {
+    for action in m.actions { for job in action.jobs { if job.pid == pid { return true } } }
+    false
+}
+
+fn Manager.pump(mut m: Manager, socket: ipc.service.Socket) needs { Native, macos.system.Mac, skylight.spaces.Spaces, ipc.service.ControlSocket, std.sys.Stdio } {
+    let pending: Vec<Action> = []
+    let busy = Set.new<i32>()
+    let now = macos.system.uptime_ns()
+    let queue = std.mem.replace(mut m.actions, [])
+    for action in move queue {
+        let blocked = false
+        for job in action.jobs {
+            if busy.contains(job.pid) || m.workers.contains(job.pid) { blocked = true }
+            let _ = busy.insert(job.pid)
+        }
+        let expired = now >= action.deadline
+        if !expired && action.batch.is_none() && !blocked { action.batch = Batch.start(action.jobs) }
+        let done = false
+        let ok = false
+        if action.batch is .Some(batch) {
+            if Native.wait_group(batch.group, 0) == 0 {
+                done = true
+                ok = batch.succeeded()
+                Native.release_group(batch.group)
+                macos.system.Mac.free(batch.buffer)
+            }
+        } else if !blocked || expired { done = true }
+        if done || expired {
+            if action.receipt is .Some(reply) {
+                if reply.transfer is .Some(t) && !t.confirmed() { ok = false }
+                let response = if ok { ipc.message.ControlResponse.success() }
+                    else { ipc.message.ControlResponse.failure(if expired { "Window action timed out." } else { "Window action failed." }) }
+                ipc.service.ControlSocket.reply(socket, reply.id, wire_reply(reply.wire_id, response))
+                action.receipt = .None
+            } else if done && !ok { std.sys.Stdio.eprintln("swm: Could not apply window action.") }
+        }
+        // An expired running worker still owns its buffer and serializes its PID.
+        if !done { pending.push(action.clone()) }
+    }
+    m.actions = move pending
+}
+
+@c_fn("swm_free_batch")
+priv fn free_batch(buffer: u64) needs { macos.system.Mac } {
+    macos.system.Mac.free(buffer)
+}
+
+fn Batch.retire(b: Batch) needs { Native } {
+    Native.notify(b.group, Native.queue(0, 0), b.buffer, Native.cleanup())
+    Native.release_group(b.group)
+}
+
+fn Manager.stop_writes(mut m: Manager) needs { Native } {
+    for pid in m.workers.keys_view() {
+        if m.workers.lookup(pid) is .Some(batch) { batch.retire() }
+    }
+    for a in m.actions { if a.batch is .Some(batch) { batch.retire() } }
+    m.workers.clear()
+    m.actions.clear()
+}

@@ -1,6 +1,6 @@
 namespace swm
 
-const JOB_SIZE: u64 = 72
+const JOB_SIZE: u64 = 80
 
 // The main loop owns the group and buffer. Only the worker accesses the buffer
 // between dispatch and successful group_wait. One batch per application may run.
@@ -16,6 +16,7 @@ struct FrameJob {
     actual_height: f64 = 0.0
     generation: u64
     token: i64 = -1
+    op: u64 = 0
 }
 
 @derive(Copy)
@@ -31,6 +32,14 @@ priv fn apply_frames(buffer: u64) needs { macos.system.Mac, Native } {
         let job = load_job(address)
         let target = macos.Rect { x: job.x, y: job.y, width: job.width, height: job.height }
         let w = Window { id: job.id, pid: job.pid, app: "", display: 0, frame: target, token: if job.token < 0 { .None } else { .Some(job.token.to_u64()) } }
+        if job.op != WRITE_FRAME {
+            let result = if job.op == RAISE { try focus_element(w) } else { try minimize(w, job.op == MINIMIZE) }
+            if result is .Ok(_) {
+                job.actual_width = 1.0
+                let _ = Native.save_job(address, job, JOB_SIZE)
+            }
+            continue
+        }
         let .Ok(el) = try find_element(w) else { continue }
         defer macos.system.Mac.release(el)
         let .Some(original) = read_frame(el) else { continue }
@@ -47,6 +56,13 @@ priv fn load_job(address: u64) -> FrameJob needs { Native } {
     let job = FrameJob { pid: 0, id: 0, x: 0.0, y: 0.0, width: 0.0, height: 0.0, generation: 0 }
     let _ = Native.read_job(mut job, address, JOB_SIZE)
     job
+}
+
+fn Batch.succeeded(batch: Batch) -> bool needs { Native } {
+    for i in 0..batch.count {
+        if load_job(batch.buffer + 8 + i * JOB_SIZE).actual_width == 0.0 { return false }
+    }
+    true
 }
 
 fn Batch.start(jobs: Vec<FrameJob>) -> Option<Batch> needs { Native, macos.system.Mac } {
@@ -106,7 +122,7 @@ fn Manager.tick(mut m: Manager) needs { std.sys.Stdio, Native, macos.system.Mac 
             finished.push(id)
             continue
         }
-        if w.cached || m.workers.contains(w.pid) || (m.next_frame.get(w.display) ?? 0) > now { continue }
+        if w.cached || m.writing(w.pid) || m.workers.contains(w.pid) || (m.next_frame.get(w.display) ?? 0) > now { continue }
         let interval = if (try m.display(w.display)) is .Ok(d) { d.interval } else { 16_666_667 }
         due.insert(w.display, now + interval)
         let r = if m.motion.duration == 0.0 { a.target } else { a.frame(now + interval) }

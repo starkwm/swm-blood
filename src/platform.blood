@@ -17,6 +17,8 @@ shareable extern service Native {
     fn release_group(group: u64) = "dispatch_release"
     fn read_job(mut job: FrameJob, source: u64, size: u64) -> u64 = "memcpy"
     fn save_job(destination: u64, job: FrameJob, size: u64) -> u64 = "memcpy"
+    @c_symbol("swm_free_batch")
+    fn cleanup() -> std.ffi.CFn<fn(u64)>
     @c_symbol("swm_apply_frames")
     fn worker() -> std.ffi.CFn<fn(u64)>
     fn refresh_rate(mode: u64) -> f64 = "CGDisplayModeGetRefreshRate"
@@ -173,7 +175,7 @@ priv fn elements(pid: i32) -> u64 needs { macos.system.Mac } {
     list
 }
 
-fn window_id(element: u64) -> u32 needs { macos.system.Mac } {
+priv fn window_id(element: u64) -> u32 needs { macos.system.Mac } {
     if element == 0 || macos.system.Mac.type_id(element) != macos.system.Mac.ax_element_type_id() { return 0 }
     let id: u32 = 0
     let _ = macos.system.Mac.ax_set_timeout(element, 0.25)
@@ -336,14 +338,6 @@ fn minimize(w: Window, value: bool) needs { macos.system.Mac, Native } fails { E
     defer macos.system.Mac.release(el)
     let flag_value = if value { macos.system.symbol_value(macos.system.Mac.boolean_true_symbol()) } else { macos.system.symbol_value(Native.false_symbol()) }
     if !set_attribute(el, "AXMinimized", flag_value) { fail .Message("Cannot change minimized state.") }
-}
-
-fn place(w: Window, r: macos.Rect) needs { Native, macos.system.Mac } fails { Error } {
-    if !r.is_valid() { fail .Message("Invalid frame.") }
-    if r == w.frame { return }
-    let el = find_element(w)?
-    defer macos.system.Mac.release(el)
-    apply_frame(el, w, r)?
 }
 
 fn apply_frame(el: u64, w: Window, r: macos.Rect) needs { macos.system.Mac } fails { Error } {

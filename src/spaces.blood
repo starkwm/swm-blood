@@ -163,9 +163,10 @@ fn Daemon.confirm(mut d: Daemon, socket: ipc.service.Socket) needs { Native, mac
             }
             response = ipc.message.ControlResponse.failure("Space operation submitted but not confirmed.")
         } else if t.window is .Some(w) && t.frame is .Some(r) {
-            if (try place(w, r)) is .Err(_) || !t.confirmed() {
-                response = ipc.message.ControlResponse.failure("Space changed but display placement failed.")
-            }
+            d.model.receipt = .Some(Receipt { id: item.id, wire_id: item.wire_id.clone(), transfer: .Some(t.clone()) })
+            if (try d.model.place(w, r)) is .Ok(_) { continue }
+            d.model.receipt = .None
+            response = ipc.message.ControlResponse.failure("Space changed but display placement failed.")
         }
         ipc.service.ControlSocket.reply(socket, item.id, wire_reply(item.wire_id, response))
     }

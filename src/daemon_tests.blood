@@ -151,3 +151,25 @@ test "reconciliation retains subscriptions and removes dead application descript
         assert macos.loop.MainLoop.next(l, .None)? == .None
     }
 }
+
+test "an expired worker retains its PID until completion without blocking another PID" {
+    provide { Native, Gate, macos.system.Mac, ipc.fake.Bus, skylight.fake.Spaces, std.sys.Host } {
+        let socket = ipc.service.ControlSocket.open(ipc.server.Config { path: "/mock", service_name: "swm" })?
+        defer ipc.service.ControlSocket.close(move socket)
+        let m = fixture()
+        defer m.stop_writes()
+        let w = m.window(42)?
+        m.place(w, screen())?
+        let group = Native.group()
+        let b = Batch { group, buffer: macos.system.words(11), count: 1 }
+        m.actions[0].batch = .Some(b)
+        m.actions[0].deadline = 0
+        Gate.enter(group)
+        defer Gate.leave(group)
+        m.place(w, screen())?
+        w.pid = 2147483647
+        m.place(w, screen())?
+        m.pump(socket)
+        assert m.actions[1].batch.is_none() && m.actions[2].batch.is_some()
+    }
+}

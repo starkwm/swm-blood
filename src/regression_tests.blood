@@ -217,3 +217,29 @@ test "floating swaps ignore nearer tiles and windows on other displays" {
         }
     }
 }
+
+test "float focus cycles include dialogs and skip minimized or ambiguous fixed windows" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            let m = fixture()
+            m.windows.push(Window { id: 50, pid: 11, app: "Finder", display: 7, spaces: [10], frame: screen(), dialog: true })
+            m.windows.push(Window { id: 44, pid: 11, app: "Finder", display: 7, spaces: [10], frame: screen(), resizable: false })
+            let _ = m.plan(0)
+            assert m.cycled(42, "next", true)?.id == 44
+            assert m.cycled(44, "next", true)?.id == 50
+            assert m.cycled(50, "next", true)?.id == 42
+            m.windows[2].minimized = true
+            let _ = m.plan(0)
+            assert m.cycled(50, "prev", true)?.id == 42
+            m.windows[2].minimized = false
+            m.windows[2].spaces = [10,20]
+            m.windows[1].minimized = true
+            let _ = m.plan(0)
+            assert (try m.cycled(42, "next", true)) is .Err(_)
+            m.windows[1].minimized = false
+            m.spaces[0].settings.layout = "master"
+            let _ = m.plan(0)
+            assert (try m.cycled(42, "next", true)) is .Err(_)
+        }
+    }
+}

@@ -157,6 +157,11 @@ fn Manager.classify(mut m: Manager) needs { Bridge, macos.system.Mac } {
 
 fn Manager.plan(mut m: Manager, insertion: u32) -> Map<u32, macos.Rect> needs { Bridge, macos.system.Mac } {
     m.classify()
+    // Space membership and AXFullScreen can change on separate refreshes.
+    let fullscreen = Set.new<u64>()
+    for space in m.spaces {
+        if space.fullscreen { let _ = fullscreen.insert(space.id) }
+    }
     let frames = Map.new<u32, macos.Rect>()
     for space in mut m.spaces {
         if !space.normal { continue }
@@ -167,10 +172,11 @@ fn Manager.plan(mut m: Manager, insertion: u32) -> Map<u32, macos.Rect> needs { 
             layout.hidden.clear()
             layout.minimum.clear()
             for w in m.windows {
-                if w.space() != space.id || w.display != d.id { continue }
-                if w.visible && (w.reason.is_empty() || (space.settings.layout == "float" &&
+                let native = w.fullscreen || fullscreen.contains(w.space())
+                if !native && (w.space() != space.id || w.display != d.id) { continue }
+                if !native && w.visible && (w.reason.is_empty() || (space.settings.layout == "float" &&
                     (w.reason == "float-layout" || w.reason == "rule" || w.reason == "manual"))) { ids.push(w.id) }
-                else if w.minimized || !w.visible || !w.has_ax {
+                else if native || w.minimized || !w.visible || !w.has_ax {
                     for leaf in layout.leaves {
                         if leaf.id == w.id {
                             ids.push(w.id)

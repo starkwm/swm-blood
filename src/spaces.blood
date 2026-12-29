@@ -150,7 +150,7 @@ fn Transfer.confirmed(t: Transfer) -> bool needs { skylight.spaces.Spaces } {
     (skylight.spaces.Spaces.current_space(owner) ?? .None) == .Some(target)
 }
 
-fn Daemon.confirm(mut d: Daemon, socket: ipc.service.Socket) needs { Native, macos.system.Mac, skylight.spaces.Spaces, ipc.service.ControlSocket } {
+fn Daemon.confirm(mut d: Daemon, socket: ipc.service.Socket) needs { std.sys.Stdio, Native, macos.system.Mac, skylight.spaces.Spaces, ipc.service.ControlSocket } {
     if d.pending.is_empty() { return }
     let remaining: Vec<Confirmation> = []
     for item in d.pending {
@@ -161,6 +161,7 @@ fn Daemon.confirm(mut d: Daemon, socket: ipc.service.Socket) needs { Native, mac
                 remaining.push(item.clone())
                 continue
             }
+            d.model.log("warn", "Space operation timed out for target ${t.target}")
             response = ipc.message.ControlResponse.failure("Space operation submitted but not confirmed.")
         } else if t.window is .Some(w) && t.frame is .Some(r) {
             d.model.receipt = .Some(Receipt { id: item.id, wire_id: item.wire_id.clone(), transfer: .Some(t.clone()) })

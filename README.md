@@ -69,6 +69,8 @@ See [commands](docs/commands.md) or run `./swm --help`.
 - Rule patterns use Foundation’s NSRegularExpression. Use `swm --generate-completion-script fish`, `bash` or `zsh` for command and subcommand completion.
 - Space operations use private Objective-C methods. The daemon checks signatures and waits for confirmation. After a timeout, query state before trying again.
 
+Use `swm start --log-level debug` to trace application events, display and Space changes, focus and IPC commands. The daemon writes UTC timestamps and severity labels to standard error. The default level is `info`. Use `warn` for timeouts and failed operations or `error` for errors only.
+
 ## Development
 
 ```fish

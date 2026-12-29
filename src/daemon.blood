@@ -12,7 +12,6 @@ struct Reload {
 struct Daemon {
     pending: Vec<Confirmation> = []
     submitted: Option<Transfer> = .None
-    level: str = "info"
     model: Manager = Manager {}
     reload: Option<Reload> = .None
     dragging: Set<u32> = Set.new()
@@ -74,7 +73,7 @@ fn Daemon.reflow(mut d: Daemon, insertion: u32) needs { std.sys.Stdio, Bridge, N
         attempted.insert(w.id, r)
         if d.refused.lookup(w.id) == .Some(r) { continue }
         if (try d.model.arrange(w, r)) is .Err(e) {
-            if d.level != "error" { std.sys.Stdio.eprintln("swm: Window ${w.id}: ${e.message()}") }
+            d.model.log("warn", "Window ${w.id}: ${e.message()}")
         } else if !d.model.animations.contains(w.id) { d.model.windows[i].frame = r }
     }
     d.refused = move attempted
@@ -89,7 +88,14 @@ fn Daemon.refresh(mut d: Daemon) needs {
     if down {
         for w in d.model.windows { before.insert(w.id, w.frame) }
     }
+    let active = d.model.active
+    let display = d.model.current_display()
     d.model.scan()?
+    if d.model.level == "debug" {
+        if active != d.model.active { d.model.log("debug", "space changed $active -> ${d.model.active}") }
+        if display != d.model.current_display() { d.model.log("debug", "display changed $display -> ${d.model.current_display()}") }
+        if previous != d.model.focus { d.model.log("debug", "window focus changed $previous -> ${d.model.focus}") }
+    }
     if !down { d.dragging.clear() }
     else {
         for w in d.model.windows {
@@ -110,7 +116,7 @@ fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str ne
     let args = request.arguments
     if args.is_empty() { fail invalid() }
     let action = args[0]
-    if d.level == "debug" { std.sys.Stdio.eprintln("swm: ${request.command} $action") }
+    d.model.log("debug", "daemon recv: ${request.command} $action")
     let rest = args.slice(1, args.len())
     match request.command {
         "query" => {
@@ -206,7 +212,13 @@ fn Daemon.poll(mut d: Daemon, socket: ipc.service.Socket, delay: u64) needs { st
                     }
                     let output = d.dispatch(request)?
                     ipc.message.ControlResponse.with_value(.Str { value: output })
-                } catch { e => { code = e.code(); ipc.message.ControlResponse.failure(e.message()) } }
+                } catch {
+                    e => {
+                        code = e.code()
+                        d.model.log(if code == "internalError" { "error" } else { "debug" }, "daemon request failed: $code")
+                        ipc.message.ControlResponse.failure(e.message())
+                    }
+                }
                 d.model.receipt = .None
                 if d.model.actions.any({ a => a.receipt is .Some(r) && r.id == id }) { continue }
                 if d.submitted is .Some(transfer) {
@@ -266,12 +278,12 @@ fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
     defer macos.apps.Apps.unobserve(l)
     let watches = Vec.new_linear<Watch>()
     defer stop_watches(move watches, l)
-    let d = Daemon { level: level.clone() }
+    let d = Daemon { model: Manager { level: level.clone() } }
     defer d.model.stop_writes()
     defer d.model.discard_reads()
     d.refresh()?
     reconcile_watches(mut watches, l, macos.apps.Apps.running(), d.model.responsive)
-    if level == "debug" || level == "info" { std.sys.Stdio.eprintln("swm: Listening on $path") }
+    d.model.log("info", "Listening on $path")
     if !config.is_empty() { d.startup(socket, config, signals)? }
     let fallback: u64 = if stream { 3_000_000_000 } else { 300_000_000 }
     let links = Links {}
@@ -300,9 +312,22 @@ fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
         let delay: u64 = if !d.model.animations.is_empty() { 16_666_667 } else if !d.model.actions.is_empty() { 5_000_000 } else if !d.pending.is_empty() || d.model.motion.follow != "off" { 50_000_000 } else { 300_000_000 }
         let event = try { macos.loop.MainLoop.next(l, .Some(delay))? } catch { _ => fail .Message("Main loop failed.") }
         let dirty = match event {
-            .Some(.App(_)) => true
+            .Some(.App(change)) => {
+                match change {
+                    .Launched(app) => d.model.log("debug", "application launched pid=${app.pid}")
+                    .Activated(app) => d.model.log("debug", "application activated pid=${app.pid}")
+                    .Quit(app) => d.model.log("debug", "application terminated pid=${app.pid}")
+                }
+                true
+            }
             .Some(.Ready(fd)) => {
-                if fd == life { !macos.lifecycle.Lifecycle.drain(l).is_empty() }
+                if fd == life {
+                    let changes = macos.lifecycle.Lifecycle.drain(l)
+                    if level == "debug" {
+                        for change in changes { d.model.log("debug", "workspace $change") }
+                    }
+                    !changes.is_empty()
+                }
                 else if fd == sky { !skylight.events.Events.drain_events().is_empty() }
                 else { changed(watches, fd) }
             }
@@ -318,10 +343,11 @@ fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
             if d.reload is .Some(saved) {
                 let pid = saved.pid
                 if (try std.sys.Process.kill(pid, 0)) is .Err(_) {
+                    d.model.log("warn", "reload process $pid exited before commit")
                     let _ = d.transaction(["rollback", saved.token.clone()])?
                 }
             }
-            if (try d.refresh()) is .Err(e) { std.sys.Stdio.eprintln("swm: ${e.message()}") }
+            if (try d.refresh()) is .Err(e) { d.model.log("warn", e.message()) }
             reconcile_watches(mut watches, l, macos.apps.Apps.running(), d.model.responsive)
             if stream { subscribe_windows(d.model) }
             let retry = Native.pressed(0, 0) != 0

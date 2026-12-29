@@ -187,7 +187,7 @@ fn Manager.apply_placements(mut m: Manager, dragging: Set<u32>) needs { Native, 
         if m.rule_moves.lookup(w.id) is .Some(t) && done.space == desired.space {
             let state = try t.awaiting(w, macos.system.uptime_ns())
             if state is .Err(e) {
-                std.sys.Stdio.eprintln("swm: rule for ${w.id}: ${e.message()}")
+                m.log("warn", "rule for ${w.id}: ${e.message()}")
                 done.grid_spec = desired.grid_spec.clone()
                 completed.insert(w.id, done)
                 continue
@@ -206,7 +206,7 @@ fn Manager.apply_placements(mut m: Manager, dragging: Set<u32>) needs { Native, 
             }
             if t.frame is .Some(r) {
                 if (try m.place(w, r)) is .Ok(_) { m.windows[i].frame = r }
-                else { std.sys.Stdio.eprintln("swm: rule for ${w.id}: destination frame failed.") }
+                else { m.log("warn", "rule for ${w.id}: destination frame failed.") }
             }
         }
         if w.has_ax && w.visible && w.movable && w.subrole == "AXStandardWindow" && !w.minimized && !w.fullscreen {
@@ -217,7 +217,7 @@ fn Manager.apply_placements(mut m: Manager, dragging: Set<u32>) needs { Native, 
                         let .Ok(t) = try m.transfer_to(w, id) else { continue }
                         if (try move_space(w, id)) is .Err(e) {
                             ready = false
-                            std.sys.Stdio.eprintln("swm: rule for ${w.id}: ${e.message()}")
+                            m.log("warn", "rule for ${w.id}: ${e.message()}")
                         } else if w.space() != id {
                             m.windows[i].visible = false
                             t.deadline = macos.system.uptime_ns() + 2_000_000_000
@@ -233,7 +233,7 @@ fn Manager.apply_placements(mut m: Manager, dragging: Set<u32>) needs { Native, 
                         if d.id != w.display {
                             if (try m.display(w.display)) is .Ok(src) {
                                 if (try m.place(w, transfer(w.frame, src.usable, d.usable))) is .Err(e) {
-                                    std.sys.Stdio.eprintln("swm: rule for ${w.id}: ${e.message()}")
+                                    m.log("warn", "rule for ${w.id}: ${e.message()}")
                                 } else { m.windows[i].visible = false }
                             }
                         }

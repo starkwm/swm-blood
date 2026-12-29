@@ -91,7 +91,7 @@ fn Manager.finish_batch(mut m: Manager, pid: i32, wait: bool) needs { std.sys.St
         if submitted != a.target { continue }
         let _ = m.animations.remove(job.id)
         if job.actual_width == 0.0 || job.actual_height == 0.0 {
-            std.sys.Stdio.eprintln("swm: Could not confirm final frame for ${job.id}.")
+            m.log("warn", "Could not confirm final frame for ${job.id}.")
             continue
         }
         if job.actual_width > job.width + 1.0 || job.actual_height > job.height + 1.0 {

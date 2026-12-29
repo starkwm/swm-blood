@@ -126,3 +126,28 @@ test "eligibility distinguishes excluded windows from floating and pending windo
         }
     }
 }
+
+test "unresolved membership and display ownership retain leaves until a confirmed move" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            let m = fixture()
+            m.spaces[0].settings.layout = "master"
+            m.windows.push(Window { id: 43, pid: 11, app: "Finder", display: 7, spaces: [10], frame: screen() })
+            let before = m.plan(0)
+            m.windows[0].spaces = []
+            assert m.plan(0).get(43)? == screen()
+            m.windows[0].spaces = [10]
+            m.windows[0].display = 0
+            assert m.plan(0).get(43)? == screen()
+            m.windows[0].display = 7
+            m.spaces[0].owner = "stale"
+            assert m.plan(0).is_empty()
+            m.spaces[0].owner = "Main"
+            assert m.plan(0).get(42)? == before.get(42)?
+            m.windows[0].spaces = [20]
+            assert m.plan(0).get(43)? == screen()
+            m.windows[0].spaces = [10]
+            assert m.plan(0).get(43)? == before.get(42)?
+        }
+    }
+}

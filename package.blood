@@ -6,7 +6,7 @@ Package {
     ffi: Ffi {
         symbols: [
             "getuid", "geteuid", "lockf",
-            "dispatch_group_*", "dispatch_release", "dispatch_get_global_queue", "swm_apply_frames", "memcpy", "CGDisplayModeGetRefreshRate",
+            "dispatch_group_*", "dispatch_release", "dispatch_get_global_queue", "swm_apply_frames", "swm_read_windows", "swm_discard_read", "dispatch_time", "memcpy", "CGDisplayModeGetRefreshRate",
             "swm_pointer_moved", "@indirect", "dlsym", "dlopen", "dlclose",
             "CGEventSourceButtonState",
             "class_getInstanceMethod",

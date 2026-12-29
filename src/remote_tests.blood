@@ -8,25 +8,25 @@ priv fn ids(values: Vec<u32>) -> Set<u32> {
 
 test "a full pass gives up only on windows that were present from its start" {
     let s = RemoteScan {}
-    assert s.take(ids([1])) == 0
-    s.finish(ids([1]))
+    assert next_token(mut s, ids([1])) == 0
+    finish_pass(mut s, ids([1]))
     // Window 2 opens partway through, so it still needs the early tokens.
     let missing = ids([1, 2])
-    for token in 1..=LAST_TOKEN { assert s.take(missing) == token }
-    s.finish(missing)
-    let left = s.candidates(missing)
+    for token in 1..=LAST_TOKEN { assert next_token(mut s, missing) == token }
+    finish_pass(mut s, missing)
+    let left = scan_candidates(s, missing)
     assert left.contains(2) && !left.contains(1)
-    assert s.take(left) == 0
+    assert next_token(mut s, left) == 0
     // A closed window's ID may be reused, so forget it once it disappears.
-    s.retain(ids([2]))
-    assert s.candidates(ids([1])).contains(1)
+    retain_live(mut s, ids([2]))
+    assert scan_candidates(s, ids([1])).contains(1)
 }
 
 test "resolving every window restarts the next pass from the first token" {
     let s = RemoteScan {}
-    for _ in 0..5 { let _ = s.take(ids([1])) }
-    s.finish(ids([]))
-    assert s.take(ids([2])) == 0
+    for _ in 0..5 { let _ = next_token(mut s, ids([1])) }
+    finish_pass(mut s, ids([]))
+    assert next_token(mut s, ids([2])) == 0
 }
 
 test "scan candidates exclude child, overlay and utility windows" {

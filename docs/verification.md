@@ -17,5 +17,6 @@ Use a test login with Accessibility enabled and two resizable windows. Stop any 
 5. Turn on Dock hiding in System Settings and tile a window at the bottom, left and right Dock positions. Compare its frame with Swift.
 6. Set `swm config animation-duration 0.2`. Change layouts during a transition, then quit one application. Check that the remaining windows settle at their expected frames.
 7. Apply an app or title rule, trigger a failed reload and verify the previous rules and settings remain. Disconnect a display and confirm the daemon still handles queries.
+8. In a test login, pause a disposable GUI app in a debugger. Leave a second app running. Query windows repeatedly, open a new window in the healthy app and change the layout. Verify the daemon answers and the healthy app retiles. Resume the paused app and verify its windows return to normal without restarting swm.
 
 Record the macOS version, display arrangement and any difference in window IDs, frames, focus or Space membership. Command parity alone cannot verify these desktop effects.

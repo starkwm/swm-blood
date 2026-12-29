@@ -172,6 +172,11 @@ fn Manager.apply_placements(mut m: Manager) needs { Native, std.sys.Stdio, Bridg
         let desired = placement(m.rules, w)
         let done = m.placed.get(w.id) ?? Placement {}
         if desired.display.is_empty() && desired.space.is_empty() && desired.grid_spec.is_empty() { continue }
+        if w.cached {
+            if m.rule_moves.lookup(w.id) is .Some(t) { moving.insert(w.id, t) }
+            completed.insert(w.id, done)
+            continue
+        }
         if m.rule_moves.lookup(w.id) is .Some(t) && done.space == desired.space {
             if w.space() != t.target {
                 moving.insert(w.id, t.clone())
@@ -180,7 +185,7 @@ fn Manager.apply_placements(mut m: Manager) needs { Native, std.sys.Stdio, Bridg
             }
             if t.frame is .Some(r) && (try place(w, r)) is .Ok(_) { m.windows[i].frame = r }
         }
-        if w.visible && !w.minimized && !w.fullscreen {
+        if w.has_ax && w.visible && !w.minimized && !w.fullscreen {
             if desired.display != done.display || desired.space != done.space {
                 let ready = true
                 if !desired.space.is_empty() {

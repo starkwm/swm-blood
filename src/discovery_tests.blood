@@ -1,0 +1,84 @@
+namespace swm
+
+extern service Gate {
+    fn enter(group: u64) = "dispatch_group_enter"
+    fn leave(group: u64) = "dispatch_group_leave"
+}
+
+priv fn completed(app: macos.apps.App, id: u32) -> ReadJob needs { Native, macos.system.Mac } {
+    let row = Observation {
+        id, x: 0.0, y: 0.0, width: 100.0, height: 100.0, title: "Updated", subrole: "AXStandardWindow"
+        minimized: false, fullscreen: false, movable: true, resizable: true, dialog: false
+    }
+    let p = Probe { pid: app.pid, accessory: false, windows: [row], focus: id, responsive: true }
+    let buffer = macos.system.words(1)
+    macos.system.set_word(buffer, 0, macos.system.cf_string(std.json.encode(p)))
+    ReadJob { group: Native.group(), buffer, started: 0, app: app.clone() }
+}
+
+test "a stalled application cannot block a healthy snapshot and can recover" {
+    provide { std.Unsafe } {
+        provide { Gate, Native, macos.system.Mac, macos.fake.Mac, skylight.fake.WindowServer, std.sys.Host, ipc.Live, Focus, Bridge } {
+            let dir = "/tmp/swm-discovery-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+            std.sys.Fs.make_dir_all(dir)?
+            defer { let _ = try std.sys.Fs.remove_tree(dir) }
+            let path = "$dir/control.sock"
+            let socket = ipc.service.ControlSocket.open(ipc.server.Config { path: path.clone(), service_name: "swm", json_payloads: true })?
+            defer ipc.service.ControlSocket.close(move socket)
+            let client = ipc.client.Client.connect_with(ipc.client.Options { path, service_name: "swm" })?
+            defer ipc.client.Client.close(move client)
+            let space = skylight.types.SpaceId { value: 10 }
+            skylight.fake.Control.set_displays([skylight.types.DisplaySpaces {
+                id: skylight.types.DisplayId { value: "Main" }, current_space_id: .Some(space)
+                spaces: [skylight.types.Space { id: space, kind: .Desktop }]
+            }])
+            skylight.fake.Control.set_active_space(.Some(space))
+            let d = Daemon { model: fixture() }
+            defer d.model.discard_reads()
+            let slow = macos.apps.App { pid: 11, name: "Finder" }
+            let fast = macos.apps.App { pid: 22, name: "Editor" }
+            macos.fake.Control.activate(slow)
+            macos.fake.Control.activate(fast)
+            let blocked = completed(slow, 42)
+            d.model.reads.insert(slow.pid, blocked.clone())
+            d.model.reads.insert(fast.pid, completed(fast, 84))
+            let request = std.json.Value.parse(r#"{"version":2,"id":"live","command":{"query":{"_0":"windows","_1":{"none":{}}}}}"#)?
+            client.send<std.json.Value>(request)?
+            {
+                Gate.enter(blocked.group)
+                defer Gate.leave(blocked.group)
+                d.poll(socket, 0)?
+                d.poll(socket, 0)?
+                let response = client.receive<std.json.Value>()?
+                assert member(response, "ok") == boolean(true)
+                let rows = std.json.Value.parse(raw(member(response, "message"))?)?
+                assert rows.len() == 1 && rows.at(0)?.get("title")? == string("Updated")
+                assert d.model.focus == 84 && d.model.reads.contains(slow.pid)
+                assert !d.model.responsive.contains(slow.pid) && d.model.responsive.contains(fast.pid)
+            }
+            assert d.model.read_apps([slow.clone()], Map.new(), Set.new(), slow.pid) == 42
+            assert d.model.reads.is_empty() && d.model.window(42)?.pid == slow.pid
+        }
+    }
+}
+
+test "a late snapshot from a departed application cannot resurrect its windows" {
+    provide { Native, macos.system.Mac, skylight.fake.Spaces } {
+        let m = fixture()
+        let app = macos.apps.App { pid: 11, name: "Finder" }
+        m.reads.insert(11, completed(app, 42))
+        let focus = m.read_apps([], Map.new(), Set.new(), 11)
+        assert focus == 0 && m.windows.is_empty() && m.reads.is_empty()
+    }
+}
+
+test "a discovery callback returns its process and remote scan cursor" {
+    provide { Native, macos.system.Mac } {
+        let app = macos.apps.App { pid: 2147483647, name: "Exited" }
+        let p = Probe { pid: app.pid, accessory: false, ids: [42], exhausted: [42] }
+        let .Some(job) = ReadJob.start(app, p) else { assert false; return }
+        assert Native.wait_group(job.group, Native.deadline(0, 3_000_000_000)) == 0
+        let .Some(answer) = job.result() else { assert false; return }
+        assert answer.pid == app.pid && answer.exhausted == [42] && answer.windows.is_empty()
+    }
+}

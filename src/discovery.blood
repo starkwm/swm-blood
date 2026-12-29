@@ -1,0 +1,243 @@
+namespace swm
+
+// A dispatch callback cannot borrow the daemon's Blood heap. Only owned CF strings
+// cross the boundary. SkyLight, application metadata and layout stay on the main loop.
+@derive(std.Json)
+struct Observation {
+    id: u32
+    x: f64
+    y: f64
+    width: f64
+    height: f64
+    title: str
+    subrole: str
+    minimized: bool
+    fullscreen: bool
+    movable: bool
+    resizable: bool
+    dialog: bool
+    token: Option<u64> = .None
+}
+
+@derive(std.Json, Copy)
+struct CachedToken { id: u32, value: u64 }
+
+@derive(std.Json)
+struct Probe {
+    pid: i32
+    accessory: bool
+    ids: Vec<u32> = []
+    tokens: Vec<CachedToken> = []
+    next: u64 = 0
+    exhausted: Vec<u32> = []
+    cycle: Vec<u32> = []
+    windows: Vec<Observation> = []
+    focus: u32 = 0
+    scanning: bool = false
+    responsive: bool = false
+}
+
+fn Probe.save(mut p: Probe, scan: RemoteScan) {
+    p.next = scan.next
+    p.exhausted.clear()
+    p.cycle.clear()
+    for id in scan.exhausted.items_view() { p.exhausted.push(id) }
+    if scan.cycle is .Some(ids) {
+        for id in ids.items_view() { p.cycle.push(id) }
+    }
+}
+
+fn Probe.cursor(p: Probe) -> RemoteScan {
+    let s = RemoteScan { next: p.next }
+    for id in p.exhausted { let _ = s.exhausted.insert(id) }
+    if p.next != 0 {
+        let ids = Set.new<u32>()
+        for id in p.cycle { let _ = ids.insert(id) }
+        s.cycle = .Some(ids)
+    }
+    s
+}
+
+fn Probe.read(mut p: Probe) needs { macos.system.Mac, Native } {
+    let m = Manager {}
+    let app = macos.apps.App { pid: p.pid, name: "", kind: if p.accessory { .Accessory } else { .Regular } }
+    let live = Set.new<u32>()
+    for id in p.ids { let _ = live.insert(id) }
+    for t in p.tokens { m.tokens.insert(t.id, t.value) }
+    m.scans.insert(p.pid, p.cursor())
+    let start = macos.system.uptime_ns()
+    p.responsive = m.collect(app)
+    let known = Set.new<u32>()
+    for w in m.windows { let _ = known.insert(w.id) }
+    if macos.system.uptime_ns() - start < STALL_NS {
+        m.discover(app, live, mut known)
+    } else {
+        p.responsive = false
+    }
+    p.tokens.clear()
+    for id in p.ids {
+        if m.tokens.lookup(id) is .Some(value) { p.tokens.push(CachedToken { id, value }) }
+    }
+    p.save(m.scans.remove(p.pid) ?? RemoteScan {})
+    p.scanning = m.scanning
+    for w in m.windows {
+        p.windows.push(Observation {
+            id: w.id, x: w.frame.x, y: w.frame.y, width: w.frame.width, height: w.frame.height
+            title: w.title.clone(), subrole: w.subrole.clone(), minimized: w.minimized, fullscreen: w.fullscreen
+            movable: w.movable, resizable: w.resizable, dialog: w.dialog, token: w.token
+        })
+    }
+    if !p.windows.is_empty() {
+        let application = macos.system.Mac.ax_app(p.pid)
+        if application == 0 { p.responsive = false; return }
+        defer macos.system.Mac.release(application)
+        let _ = macos.system.Mac.ax_set_timeout(application, 0.25)
+        let el = attribute(application, "AXFocusedWindow")
+        if el != 0 {
+            defer macos.system.Mac.release(el)
+            p.focus = window_id(el)
+        }
+    }
+    if macos.system.uptime_ns() - start >= STALL_NS {
+        // A partial list from a timed-out read must not trigger writes into that app.
+        p.responsive = false
+        p.windows.clear()
+        p.focus = 0
+        p.scanning = false
+    }
+}
+
+@c_fn("swm_read_windows")
+priv fn read_windows(buffer: u64) needs { macos.system.Mac, Native } {
+    let pool = macos.system.Mac.pool_push()
+    defer macos.system.Mac.pool_pop(pool)
+    let input = macos.system.word(buffer, 0)
+    defer macos.system.Mac.release(input)
+    macos.system.set_word(buffer, 0, 0)
+    let .Ok(p) = try std.json.decode<Probe>(macos.system.text_of(input) ?? "") else { return }
+    p.read()
+    macos.system.set_word(buffer, 0, macos.system.cf_string(std.json.encode(p)))
+}
+
+struct ReadJob {
+    group: u64
+    buffer: u64
+    started: u64
+    app: macos.apps.App
+    retired: bool = false
+}
+
+fn ReadJob.start(app: macos.apps.App, p: Probe) -> Option<ReadJob> needs { Native, macos.system.Mac } {
+    let buffer = macos.system.words(1)
+    if buffer == 0 { return .None }
+    let input = macos.system.cf_string(std.json.encode(p))
+    if input == 0 { macos.system.Mac.free(buffer); return .None }
+    macos.system.set_word(buffer, 0, input)
+    let group = Native.group()
+    if group == 0 { macos.system.Mac.release(input); macos.system.Mac.free(buffer); return .None }
+    Native.submit(group, Native.queue(0, 0), buffer, Native.reader())
+    .Some(ReadJob { group, buffer, app: app.clone(), started: macos.system.uptime_ns() })
+}
+
+// Consume a completed group exactly once. Never inspect its buffer before completion.
+fn ReadJob.result(job: ReadJob) -> Option<Probe> needs { Native, macos.system.Mac } {
+    defer Native.release_group(job.group)
+    defer macos.system.Mac.free(job.buffer)
+    let output = macos.system.word(job.buffer, 0)
+    if output == 0 { return .None }
+    defer macos.system.Mac.release(output)
+    if job.retired { return .None }
+    let .Ok(p) = try std.json.decode<Probe>(macos.system.text_of(output) ?? "") else { return .None }
+    .Some(move p)
+}
+
+fn Manager.read_apps(mut m: Manager, apps: Vec<macos.apps.App>, candidates: Map<i32, Set<u32>>, visible: Set<u32>, front: i32) -> u32 needs { Native, macos.system.Mac, skylight.spaces.Spaces } {
+    let active = Map.new<i32, macos.apps.App>()
+    let fresh = Set.new<i32>()
+    for app in apps {
+        if app.kind == .Background { continue }
+        active.insert(app.pid, app.clone())
+        if m.reads.contains(app.pid) { continue }
+        let p = Probe { pid: app.pid, accessory: app.kind == .Accessory }
+        if candidates.get_view(app.pid) is .Some(ids) {
+            for id in ids.items_view() {
+                p.ids.push(id)
+                if m.tokens.lookup(id) is .Some(value) { p.tokens.push(CachedToken { id, value }) }
+            }
+        }
+        if m.scans.lookup(app.pid) is .Some(scan) { p.save(scan) }
+        if ReadJob.start(app, p) is .Some(job) {
+            m.reads.insert(app.pid, job)
+            let _ = fresh.insert(app.pid)
+        }
+    }
+    // All new jobs share one absolute deadline. Never wait again on a late job.
+    let deadline = Native.deadline(0, 12_000_000)
+    let previous = std.mem.replace(mut m.windows, [])
+    let pending = Map.new<i32, ReadJob>()
+    let scans = Map.new<i32, RemoteScan>()
+    let focus: u32 = 0
+    m.scanning = false
+    m.responsive.clear()
+    for pid in m.reads.keys_view() {
+        let .Some(job) = m.reads.lookup(pid) else { continue }
+        if active.lookup(pid) != .Some(job.app.clone()) { job.retired = true }
+        if Native.wait_group(job.group, if fresh.contains(pid) { deadline } else { 0 }) != 0 {
+            if !job.retired {
+                if m.scans.lookup(pid) is .Some(s) { scans.insert(pid, s) }
+                if macos.system.uptime_ns() - job.started < STALL_NS {
+                    m.scanning = true
+                    for w in previous {
+                        if w.pid != pid || !w.has_ax { continue }
+                        let cached = w.clone()
+                        cached.cached = true
+                        m.windows.push(move cached)
+                        if pid == front && w.id == m.focus { focus = w.id }
+                    }
+                }
+            }
+            pending.insert(pid, job)
+            continue
+        }
+        let .Some(p) = job.result() else { continue }
+        if p.responsive { let _ = m.responsive.insert(pid) }
+        if p.scanning { m.scanning = true }
+        if p.next != 0 || !p.exhausted.is_empty() { scans.insert(pid, p.cursor()) }
+        for id in p.ids { let _ = m.tokens.remove(id) }
+        for t in p.tokens { m.tokens.insert(t.id, t.value) }
+        for w in p.windows {
+            let r = macos.Rect { x: w.x, y: w.y, width: w.width, height: w.height }
+            let spaces: Vec<u64> = []
+            let ids = skylight.spaces.Spaces.space_ids(w.id) ?? []
+            for sid in ids { spaces.push(sid.value) }
+            if pid == front && p.focus == w.id { focus = w.id }
+            m.windows.push(Window {
+                id: w.id, pid, app: job.app.name.clone(), bundle: job.app.bundle_id.clone() ?? ""
+                frame: r, display: owner(m.displays, r), spaces, visible: visible.contains(w.id)
+                title: w.title.clone(), subrole: w.subrole.clone(), minimized: w.minimized, fullscreen: w.fullscreen
+                movable: w.movable, resizable: w.resizable, dialog: w.dialog, token: w.token
+            })
+        }
+    }
+    m.reads = move pending
+    m.scans = move scans
+    focus
+}
+
+// A late read owns its context until the dispatch callback returns, even at shutdown.
+@c_fn("swm_discard_read")
+priv fn discard_read(buffer: u64) needs { macos.system.Mac } {
+    let output = macos.system.word(buffer, 0)
+    if output != 0 { macos.system.Mac.release(output) }
+    macos.system.Mac.free(buffer)
+}
+
+fn Manager.discard_reads(mut m: Manager) needs { Native } {
+    for pid in m.reads.keys_view() {
+        if m.reads.lookup(pid) is .Some(job) {
+            Native.notify(job.group, Native.queue(0, 0), job.buffer, Native.discard_read())
+            Native.release_group(job.group)
+        }
+    }
+    m.reads.clear()
+}

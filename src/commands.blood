@@ -156,6 +156,7 @@ fn Manager.geometry(m: Manager, w: Window, action: str, move args: Vec<str>) -> 
 }
 
 fn focus_window(w: Window) needs { Native, macos.system.Mac, macos.apps.Apps } fails { Error } {
+    if w.cached || !w.has_ax { fail .Message("Window is awaiting Accessibility.") }
     if w.minimized { fail .Message("Window is minimized.") }
     if !macos.apps.Apps.activate(w.pid) { fail .Message("Cannot activate application.") }
     focus_element(w)?

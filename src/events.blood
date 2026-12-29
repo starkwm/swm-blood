@@ -13,7 +13,7 @@ fn stop_watches(move watches: Vec<Watch>, l: macos.loop.Loop) needs { macos.loop
     }
 }
 
-fn reconcile_watches(mut watches: Vec<Watch>, l: macos.loop.Loop, apps: Vec<macos.apps.App>) needs { macos.loop.MainLoop, macos.ax.Changes } {
+fn reconcile_watches(mut watches: Vec<Watch>, l: macos.loop.Loop, apps: Vec<macos.apps.App>, responsive: Set<i32>) needs { macos.loop.MainLoop, macos.ax.Changes } {
     let missing = Set.new<i32>()
     for app in apps {
         if app.kind != .Background { let _ = missing.insert(app.pid) }
@@ -29,6 +29,8 @@ fn reconcile_watches(mut watches: Vec<Watch>, l: macos.loop.Loop, apps: Vec<maco
         }
     }
     for pid in missing.items_view() {
+        // Don't register synchronous AX notifications until AXWindows has answered.
+        if !responsive.contains(pid) { continue }
         let .Ok(observation) = try macos.ax.Changes.subscribe(pid) else { continue }
         if (try macos.loop.MainLoop.watch(l, observation.fd)) is .Err(_) {
             macos.ax.Changes.close(move observation)

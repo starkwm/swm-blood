@@ -1,0 +1,36 @@
+namespace swm
+
+priv fn priority(level: str) -> u64 {
+    match level { "debug" => 0, "info" => 1, "warn" => 2, _ => 3 }
+}
+
+fn Manager.log_line(m: Manager, level: str, message: str) -> Option<str> needs { macos.system.Mac } {
+    if priority(level) < priority(m.level) { return .None }
+    let label = match level { "debug" => "[DEBUG]", "info" => "[INFO] ", "warn" => "[WARN] ", _ => "[ERROR]" }
+    let pool = macos.system.Mac.pool_push()
+    defer macos.system.Mac.pool_pop(pool)
+    let formatter = macos.system.Mac.send(macos.system.Mac.class(c"NSISO8601DateFormatter"), macos.system.Mac.selector(c"new"))
+    let _ = macos.system.Mac.send(formatter, macos.system.Mac.selector(c"autorelease"))
+    let now = macos.system.Mac.send(macos.system.Mac.class(c"NSDate"), macos.system.Mac.selector(c"date"))
+    let date = macos.system.Mac.send_word(formatter, macos.system.Mac.selector(c"stringFromDate:"), now)
+    let timestamp = macos.system.text_of(date) ?? ""
+    .Some("$timestamp $label $message")
+}
+
+fn Manager.log(m: Manager, level: str, message: str) needs { macos.system.Mac, std.sys.Stdio } {
+    if m.log_line(level, message) is .Some(line) { std.sys.Stdio.eprintln(line) }
+}
+
+test "daemon logs filter severity and align UTC labels" {
+    provide { macos.system.Mac } {
+        let m = Manager { level: "warn" }
+        assert m.log_line("info", "listening").is_none()
+        assert m.log_line("debug", "request").is_none()
+        assert (m.log_line("warn", "expired") ?? "").ends_with("Z [WARN]  expired")
+        assert (m.log_line("error", "failed") ?? "").ends_with("Z [ERROR] failed")
+        m.level = "error"
+        assert m.log_line("warn", "expired").is_none()
+        m.level = "debug"
+        assert (m.log_line("debug", "request") ?? "").ends_with("Z [DEBUG] request")
+    }
+}

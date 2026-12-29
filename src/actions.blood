@@ -15,6 +15,7 @@ struct Action {
     jobs: Vec<FrameJob>
     receipt: Option<Receipt>
     deadline: u64
+    reported: bool = false
     batch: Option<Batch> = .None
 }
 
@@ -63,6 +64,10 @@ fn Manager.pump(mut m: Manager, socket: ipc.service.Socket) needs { Native, maco
                 macos.system.Mac.free(batch.buffer)
             }
         } else if !blocked || expired { done = true }
+        if expired && !ok && !action.reported {
+            action.reported = true
+            for job in action.jobs { m.log("warn", "window action timed out pid=${job.pid} window=${job.id}") }
+        }
         if done || expired {
             if action.receipt is .Some(reply) {
                 if reply.transfer is .Some(t) && !t.confirmed() { ok = false }
@@ -70,7 +75,7 @@ fn Manager.pump(mut m: Manager, socket: ipc.service.Socket) needs { Native, maco
                     else { ipc.message.ControlResponse.failure(if expired { "Window action timed out." } else { "Window action failed." }) }
                 ipc.service.ControlSocket.reply(socket, reply.id, wire_reply(reply.wire_id, response, "internalError"))
                 action.receipt = .None
-            } else if done && !ok { std.sys.Stdio.eprintln("swm: Could not apply window action.") }
+            } else if done && !ok && !action.reported { m.log("warn", "Could not apply window action.") }
         }
         // An expired running worker still owns its buffer and serializes its PID.
         if !done { pending.push(action.clone()) }

@@ -96,9 +96,9 @@ fn Manager.follow_pointer(mut m: Manager) needs { std.Unsafe, Focus, std.sys.Std
     let .Ok(w) = try m.window(hit.id) else { return }
     if w.cached || !w.has_ax || !w.visible || w.minimized { return }
     if m.motion.follow == "autoraise" {
-        if (try m.focus_window(w)) is .Err(e) { std.sys.Stdio.eprintln("swm: ${e.message()}") }
+        if (try m.focus_window(w)) is .Err(e) { m.log("warn", "${e.message()}") }
     } else {
         let previous: u32 = if (try m.window(m.focus)) is .Ok(old) && old.pid == w.pid { old.id } else { 0 }
-        if !focus_hit(hit, previous) { std.sys.Stdio.eprintln("swm: Cannot focus window without raising.") }
+        if !focus_hit(hit, previous) { m.log("warn", "Cannot focus window without raising.") }
     }
 }

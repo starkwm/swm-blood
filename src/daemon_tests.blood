@@ -9,7 +9,7 @@ test "Swift parity over a real control socket isolates a failed request" {
             let path = "$dir/control.sock"
             let socket = ipc.service.ControlSocket.open(ipc.server.Config { path: path.clone(), service_name: "swm", json_payloads: true })?
             defer ipc.service.ControlSocket.close(move socket)
-            let d = Daemon {}
+            let d = Daemon { model: Manager { level: "debug" } }
             let requests: Vec<Vec<str>> = [["gap", "8"], ["gap", "9"], ["gap"]]
             for i in 0..requests.len() {
                 let client = ipc.client.Client.connect_with(ipc.client.Options { path: path.clone(), service_name: "swm" })?

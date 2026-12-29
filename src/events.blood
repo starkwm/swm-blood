@@ -47,10 +47,10 @@ fn changed(watches: Vec<Watch>, fd: i32) -> bool needs { macos.ax.Changes } {
     false
 }
 
-fn subscribe_windows(m: Manager) needs { skylight.windows.Windows, std.sys.Stdio } {
+fn subscribe_windows(m: Manager) needs { skylight.windows.Windows, std.sys.Stdio, macos.system.Mac } {
     let ids: Vec<u32> = []
     for w in m.windows { ids.push(w.id) }
     if (try skylight.windows.Windows.subscribe(ids)) is .Err(_) {
-        std.sys.Stdio.eprintln("swm: Cannot subscribe to window changes.")
+        m.log("warn", "Cannot subscribe to window changes.")
     }
 }

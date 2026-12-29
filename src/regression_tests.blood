@@ -168,3 +168,25 @@ test "window queries preserve empty titles and recover missing metadata from Cor
     assert pending.contains("\"is-native-fullscreen\":true") && pending.contains("\"role\":null")
     assert pending.contains("Fallback")
 }
+
+test "floating overrides preserve dwindle position and split ratio on return" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            let m = fixture()
+            m.spaces[0].settings.layout = "dwindle"
+            m.windows.push(Window { id: 43, pid: 12, app: "Editor", display: 7, spaces: [10], frame: screen() })
+            let _ = m.plan(0)
+            m.edit_layout(m.window(42)?, "split-ratio", ["0.35"])?
+            let before = m.plan(0)
+            m.manual.insert(42, true)
+            let floated = m.plan(43)
+            assert !floated.contains(42) && floated.get(43)? == screen()
+            let _ = m.manual.remove(42)
+            assert m.plan(43).get(42)? == before.get(42)?
+            let _ = m.rule("add", ["app=Finder", "manage=off"])?
+            assert m.plan(43).get(43)? == screen()
+            let _ = m.rule("clear", [])?
+            assert m.plan(43).get(42)? == before.get(42)?
+        }
+    }
+}

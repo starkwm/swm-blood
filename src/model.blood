@@ -187,8 +187,11 @@ fn Manager.plan(mut m: Manager, insertion: u32) -> Map<u32, macos.Rect> needs { 
             for w in m.windows {
                 let retain = w.reason == "native-fullscreen" || w.reason == "pending"
                 if !retain && (w.desktop != space.id || w.display != d.id) { continue }
-                if !retain && w.visible && (w.reason.is_empty() || (space.settings.layout == "float" &&
-                    (w.reason == "float-layout" || w.reason == "rule" || w.reason == "manual"))) { ids.push(w.id) }
+                let floating = w.reason == "rule" || w.reason == "manual"
+                if w.visible && (w.reason.is_empty() || w.reason == "float-layout" || floating) {
+                    ids.push(w.id)
+                    if floating && space.settings.layout != "float" { let _ = layout.hidden.insert(w.id) }
+                }
                 else if retain || w.minimized || !w.visible {
                     for leaf in layout.leaves {
                         if leaf.id == w.id {

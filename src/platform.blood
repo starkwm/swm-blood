@@ -60,7 +60,7 @@ fn cursor() -> macos.Point needs { Native, macos.system.Mac } {
 
 fn warp(r: macos.Rect) needs { Native } fails { Error } {
     if Native.warp(macos.system.CPoint { x: r.x + r.width / 2.0, y: r.y + r.height / 2.0 }) != 0 {
-        fail .Message("Could not move cursor.")
+        fail .Internal("Could not move cursor.")
     }
 }
 
@@ -238,11 +238,11 @@ fn Manager.scan(mut m: Manager) needs { Native, macos.system.Mac, macos.apps.App
     let pool = macos.system.Mac.pool_push()
     defer macos.system.Mac.pool_pop(pool)
     let old_display = m.current_display()
-    let snapshot = try { skylight.spaces.Spaces.snapshot()? } catch { _ => fail .Message("Cannot read Spaces.") }
-    if !snapshot.is_complete() { fail .Message("Space transition in progress.") }
+    let snapshot = try { skylight.spaces.Spaces.snapshot()? } catch { _ => fail .Internal("Cannot read Spaces.") }
+    if !snapshot.is_complete() { fail .Internal("Space transition in progress.") }
     let screens = displays()
     let rows = macos.windows.Windows.window_list(true, true)
-    let .Some(front) = rows else { fail .Message("Window list unavailable.") }
+    let .Some(front) = rows else { fail .Internal("Window list unavailable.") }
     let spaces: Vec<Space> = []
     let seen_spaces = Set.new<u64>()
     for d in snapshot.displays {
@@ -327,7 +327,7 @@ fn find_element(w: Window) -> u64 needs { Native, macos.system.Mac } fails { Err
         fail .Message("Window closed.")
     }
     let list = elements(w.pid)
-    if list == 0 { fail .Message("Cannot read application windows.") }
+    if list == 0 { fail .Internal("Cannot read application windows.") }
     defer macos.system.Mac.release(list)
     for i in 0..macos.system.Mac.array_count(list) {
         let el = macos.system.Mac.array_value(list, i)
@@ -347,20 +347,20 @@ fn minimize(w: Window, value: bool) needs { macos.system.Mac, Native } fails { E
     let el = find_element(w)?
     defer macos.system.Mac.release(el)
     let flag_value = if value { macos.system.symbol_value(macos.system.Mac.boolean_true_symbol()) } else { macos.system.symbol_value(Native.false_symbol()) }
-    if !set_attribute(el, "AXMinimized", flag_value) { fail .Message("Cannot change minimized state.") }
+    if !set_attribute(el, "AXMinimized", flag_value) { fail .Internal("Cannot change minimized state.") }
 }
 
 fn apply_frame(el: u64, w: Window, r: macos.Rect) needs { macos.system.Mac } fails { Error } {
     let resize = r.size() != w.frame.size()
-    if resize && !set_size(el, r.size()) { fail .Message("Cannot resize window.") }
+    if resize && !set_size(el, r.size()) { fail .Internal("Cannot resize window.") }
     if r.origin() == w.frame.origin() { return }
     let p = macos.system.Mac.ax_value_create_point(1, macos.system.CPoint { x: r.x, y: r.y })
     if p != 0 {
         defer macos.system.Mac.release(p)
         if set_attribute(el, "AXPosition", p) { return }
     }
-    if resize && !set_size(el, w.frame.size()) { fail .Message("Cannot move window or restore size.") }
-    fail .Message("Cannot move window.")
+    if resize && !set_size(el, w.frame.size()) { fail .Internal("Cannot move window or restore size.") }
+    fail .Internal("Cannot move window.")
 }
 
 priv fn set_size(el: u64, size: macos.Size) -> bool needs { macos.system.Mac } {
@@ -374,13 +374,13 @@ fn focus_element(w: Window) needs { Native, macos.system.Mac } fails { Error } {
     let el = find_element(w)?
     defer macos.system.Mac.release(el)
     let app = macos.system.Mac.ax_app(w.pid)
-    if app == 0 { fail .Message("Cannot access application.") }
+    if app == 0 { fail .Internal("Cannot access application.") }
     defer macos.system.Mac.release(app)
     let _ = macos.system.Mac.ax_set_timeout(app, 0.25)
     let _ = set_attribute(app, "AXFocusedWindow", el)
-    if !set_attribute(el, "AXMain", macos.system.symbol_value(macos.system.Mac.boolean_true_symbol())) { fail .Message("Cannot make window main.") }
+    if !set_attribute(el, "AXMain", macos.system.symbol_value(macos.system.Mac.boolean_true_symbol())) { fail .Internal("Cannot make window main.") }
     let raise = macos.system.cf_string("AXRaise")
-    if raise == 0 { fail .Message("Cannot raise window.") }
+    if raise == 0 { fail .Internal("Cannot raise window.") }
     defer macos.system.Mac.release(raise)
-    if macos.system.Mac.ax_perform_action(el, raise) != 0 { fail .Message("Cannot raise window.") }
+    if macos.system.Mac.ax_perform_action(el, raise) != 0 { fail .Internal("Cannot raise window.") }
 }

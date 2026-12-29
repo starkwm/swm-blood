@@ -27,11 +27,11 @@ priv fn operation(cls: u64, sel: u64, arg: u64, space: u64) -> u64 needs { macos
     if cls == 0 || init == 0 || perform == 0 || Bridge.count(init) != count || Bridge.count(perform) != 2 ||
         !check_type(Bridge.result(init), '@') || !check_type(Bridge.result(perform), 'v') ||
         !check_type(Bridge.argument(init, 2), '@') || (count == 4 && !check_type(Bridge.argument(init, 3), 'Q')) {
-        fail .Message("Space operation unavailable on this macOS version.")
+        fail .Internal("Space operation unavailable on this macOS version.")
     }
     let object = macos.system.Mac.send(cls, macos.system.Mac.selector(c"alloc"))
     let op = if space == 0 { macos.system.Mac.send_word(object, sel, arg) } else { Bridge.init(object, sel, arg, space) }
-    if op == 0 { fail .Message("Could not create Space operation.") }
+    if op == 0 { fail .Internal("Could not create Space operation.") }
     op
 }
 
@@ -53,8 +53,8 @@ fn Manager.activate(m: Manager, index: u64) needs { macos.system.Mac, Bridge, sk
         if !s.normal { fail .Message("Display must contain only normal desktop Spaces.") }
         if s.id != target.id { hide.push(s.id) }
     }
-    let snapshot = try { skylight.spaces.Spaces.snapshot()? } catch { _ => fail .Message("Cannot read Spaces.") }
-    if !snapshot.is_complete() { fail .Message("Space transition in progress.") }
+    let snapshot = try { skylight.spaces.Spaces.snapshot()? } catch { _ => fail .Internal("Cannot read Spaces.") }
+    if !snapshot.is_complete() { fail .Internal("Space transition in progress.") }
     for d in snapshot.displays {
         if d.id.value == target.owner && d.current_space_id == .Some(skylight.types.SpaceId { value: target.id }) { return }
     }
@@ -127,7 +127,7 @@ fn Manager.transfer_to(m: Manager, w: Window, destination: u64) -> Transfer fail
             return result
         }
     }
-    fail .Message("Destination display disappeared.")
+    fail .Internal("Destination display disappeared.")
 }
 
 fn Daemon.check_available(d: Daemon, t: Transfer) fails { Error } {
@@ -168,7 +168,7 @@ fn Daemon.confirm(mut d: Daemon, socket: ipc.service.Socket) needs { Native, mac
             d.model.receipt = .None
             response = ipc.message.ControlResponse.failure("Space changed but display placement failed.")
         }
-        ipc.service.ControlSocket.reply(socket, item.id, wire_reply(item.wire_id, response))
+        ipc.service.ControlSocket.reply(socket, item.id, wire_reply(item.wire_id, response, "internalError"))
     }
     d.pending = move remaining
 }

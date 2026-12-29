@@ -1,6 +1,6 @@
 namespace swm
 
-enum Error { Message(str) }
+enum Error { Message(str), Usage(str), Internal(str), Unsupported(str) }
 
 fn invalid() -> Error { .Message("Invalid arguments. See swm --help.") }
 

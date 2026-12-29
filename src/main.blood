@@ -1,32 +1,7 @@
 namespace swm
 
-const USAGE: str = """
-swm-blood — experimental macOS tiling window manager
-
-swm [start] [-c|--config PATH] [--log-level debug|info|warn|error]
-swm reload [-c|--config PATH]
-swm --generate-completion-script [bash|fish|zsh]
-swm query display|space|window [INDEX-OR-ID]
-swm query displays|spaces|windows [--display INDEX|--space INDEX|--window ID]
-swm config SETTING [--space current|INDEX] [VALUE]
-    animation-duration, animation-easing, focus-follows-mouse off|autofocus|autoraise
-    layout float|master|monocle|dwindle, gap, padding, master-ratio,
-    master-placement left|top|right|bottom|next|prev, split-ratio, preserve-split on|off
-swm rule add [label=NAME] [app=REGEX] [bundle-id=ID] [title=REGEX] ACTION...
-    manage=on|off, display=INDEX|UUID, space=INDEX, grid=C:R:X:Y:W:H
-swm rule list|clear|remove LABEL-OR-INDEX
-swm display focus TARGET
-swm space activate INDEX
-swm window focus|warp|minimize|unminimize [TARGET]
-swm window move|resize [--window ID|recent] [--absolute] X Y
-swm window move [--window ID|recent] --display INDEX|next|prev
-swm window move [--window ID|recent] --space INDEX|next|prev
-swm window grid [--window ID|recent] COLUMNS ROWS X Y WIDTH HEIGHT
-swm window float|swap|split-ratio|toggle-split|swap-split [--window ID|recent] [VALUE]
-"""
-
 fn Error.message(e: Error) -> str {
-    match e { .Message(text) => text.clone() }
+    match e { .Message(text) => text.clone(), .Usage(text) => text.clone(), .Internal(text) => text.clone(), .Unsupported(text) => text.clone() }
 }
 
 pub fn main() -> u8 {
@@ -34,7 +9,8 @@ pub fn main() -> u8 {
         provide { Focus, std.sys.Host, macos.Live, Bridge, Native, ipc.Live, skylight.Live } {
             let output = try { run(std.os.args())? } catch {
                 e => {
-                    std.sys.Stdio.eprintln("swm: ${e.message()}")
+                    std.sys.Stdio.eprintln("Error: ${e.message()}")
+                    if e is .Usage(_) { return 64 }
                     return 1
                 }
             }
@@ -72,11 +48,14 @@ fn send(path: str, cmd: str, args: Vec<str>) -> str needs { macos.system.Mac, st
     let obj = std.json.object()
     obj.push("id", string(id))
     obj.push("version", num(2))
-    obj.push("command", wire_command(cmd, args)?)
+    let command = try { wire_command(cmd, args)? } catch {
+        e => fail .Usage("${e.message()}\n  See 'swm $cmd ${args[0]} --help' for usage.")
+    }
+    obj.push("command", command)
     if std.sys.Env.var("SWM_RELOAD_TOKEN") is .Some(token) && !token.is_empty() { obj.push("transaction", string(token)) }
     let client = try {
         ipc.client.Client.connect_with(ipc.client.Options { path: path.clone(), service_name: "swm" })?
-    } catch { e => fail .Message(e.message()) }
+    } catch { _ => fail .Message("daemon is not running") }
     defer ipc.client.Client.close(move client)
     try { client.send<std.json.Value>(obj.finish())? } catch { e => fail .Message(e.message()) }
     let response = try { client.receive<std.json.Value>()? } catch { e => fail .Message(e.message()) }
@@ -86,13 +65,25 @@ fn send(path: str, cmd: str, args: Vec<str>) -> str needs { macos.system.Mac, st
     message
 }
 
-fn run(args: Vec<str>) -> str needs { std.Unsafe, Focus,
+fn expand_options(input: Vec<str>) -> Vec<str> {
+    let args: Vec<str> = []
+    for arg in input {
+        if arg.starts_with("--") && (try arg.find("=")) is .Ok(i) {
+            args.push(arg[0..i].clone())
+            args.push(arg[i+1..arg.len()].clone())
+        } else { args.push(arg.clone()) }
+    }
+    args
+}
+
+fn run(input: Vec<str>) -> str needs { std.Unsafe, Focus,
     Bridge, Native, macos.system.Mac, macos.loop.MainLoop, macos.ax.Changes, macos.lifecycle.Lifecycle, skylight.events.Events, macos.ax.Accessibility, macos.apps.Apps,
     macos.windows.Windows, skylight.windows.Windows, skylight.spaces.Spaces, ipc.service.ControlSocket,
     std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll,
     std.sys.Signals, std.sys.Process, std.sys.Stdio,
 } fails { Error } {
-    if args.contains("--help") || args.contains("-h") || args.get_cloned(0) == .Some("help") { return usage(args) }
+    let args = expand_options(input)
+    if args.contains("--help") || args.contains("-h") || args.get_cloned(0) == .Some("help") { return usage(args)? }
     if args.get_cloned(0) == .Some("--generate-completion-script") {
         let shell = std.sys.Env.var("SHELL") ?? "/bin/zsh"
         let parts = shell.split("/")
@@ -122,7 +113,7 @@ fn run(args: Vec<str>) -> str needs { std.Unsafe, Focus,
             let completed = try std.sys.Process.run_status(cmdline)
             let ok = match completed { .Ok(out) => out.status == .Code { code: 0 }, .Err(_) => false }
             let _ = send(socket, "reload", [if ok { "commit" } else { "rollback" }, token])?
-            if !ok { fail .Message("Configuration failed.") }
+            if !ok { fail .Message("Configuration failed. Kept the previous rules and settings.") }
         } else {
             if Native.uid() == 0 || Native.euid() == 0 { fail .Message("Cannot run swm as root.") }
             let lock = "${socket[0..socket.len() - 5]}.pid"
@@ -134,8 +125,9 @@ fn run(args: Vec<str>) -> str needs { std.Unsafe, Focus,
         }
         return ""
     }
-    let domains: Vec<str> = ["config", "rule", "display", "window", "query", "space"]
-    if !domains.contains(cmd) || args.len() < 2 { fail invalid() }
+    check_name("", cmd)?
+    if args.len() == 1 { return help_page(cmd) }
+    check_name(cmd, args[1])?
     let result = send(socket, cmd, args.slice(1, args.len()))?
     if std.sys.Stdio.is_tty(1) && (cmd == "query" || (cmd == "rule" && args[1] == "list")) {
         return std.json.format_pretty(result) ?? result.clone()

@@ -184,7 +184,7 @@ fn Manager.geometry(m: Manager, w: Window, action: str, move args: Vec<str>) -> 
 fn Manager.focus_window(mut m: Manager, w: Window) needs { macos.system.Mac, macos.apps.Apps } fails { Error } {
     if w.cached || !w.has_ax { fail .Message("Window is awaiting Accessibility.") }
     if w.minimized { fail .Message("Window is minimized.") }
-    if !macos.apps.Apps.activate(w.pid) { fail .Message("Cannot activate application.") }
+    if !macos.apps.Apps.activate(w.pid) { fail .Internal("Cannot activate application.") }
     m.enqueue([mutation(w, w.frame, RAISE)?])?
 }
 
@@ -206,8 +206,8 @@ fn Manager.focus_display(mut m: Manager, target: str) needs { std.Unsafe, Focus,
     }
     warp(d.frame)?
     let point = macos.Point { x: d.frame.x + d.frame.width / 2.0, y: d.frame.y + d.frame.height / 2.0 }
-    let .Some(hit) = hit_test(point) else { fail .Message("Cannot locate display desktop.") }
-    if !focus_hit(hit, 0) { fail .Message("Cannot focus display.") }
+    let .Some(hit) = hit_test(point) else { fail .Internal("Cannot locate display desktop.") }
+    if !focus_hit(hit, 0) { fail .Internal("Cannot focus display.") }
 }
 
 fn Manager.command(mut m: Manager, action: str, move args: Vec<str>) needs { std.Unsafe, Focus, Native, macos.system.Mac, macos.apps.Apps } fails { Error } {

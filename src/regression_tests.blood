@@ -190,3 +190,30 @@ test "floating overrides preserve dwindle position and split ratio on return" {
         }
     }
 }
+
+test "floating swaps ignore nearer tiles and windows on other displays" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac, Native, Focus, macos.fake.Mac } {
+            let m = fixture()
+            m.spaces[0].settings.layout = "master"
+            m.windows[0].frame = box_at(-950.0, 50.0, 100.0, 100.0)
+            m.windows.push(Window { id: 43, pid: 12, app: "Editor", display: 7, spaces: [10], frame: box_at(-700.0, 50.0, 100.0, 100.0) })
+            m.windows.push(Window { id: 44, pid: 13, app: "Notes", display: 7, spaces: [10], frame: box_at(-400.0, 50.0, 200.0, 100.0) })
+            m.manual.insert(42, true)
+            let _ = m.rule("add", ["app=Notes", "manage=off"])?
+            let _ = m.plan(0)
+            m.command("swap", ["right"])?
+            assert m.actions[0].jobs[0].x == -400.0
+            assert m.actions[0].jobs[1].id == 44 && m.actions[0].jobs[1].x == -950.0
+            m.spaces[0].settings.layout = "float"
+            m.windows[1].display = 8
+            let _ = m.plan(0)
+            m.command("swap", ["right"])?
+            assert m.actions[1].jobs[1].id == 44
+            m.windows[2].minimized = true
+            let _ = m.plan(0)
+            assert (try m.command("swap", ["right"])) is .Err(_)
+            assert m.actions.len() == 2
+        }
+    }
+}

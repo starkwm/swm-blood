@@ -86,6 +86,22 @@ fn Manager.cycled(m: Manager, source: u32, direction: str, fallback: bool) -> Wi
     m.window(if direction == "next" { ids[0] } else { ids[ids.len() - 1] })?
 }
 
+priv fn Window.floating(w: Window) -> bool {
+    w.reason == "float-layout" || w.reason == "manual" || w.reason == "rule"
+}
+
+priv fn Manager.floating_neighbour(m: Manager, w: Window, direction: str) -> Window fails { Error } {
+    if !w.visible || w.desktop == 0 || m.display(w.display)?.current != w.desktop {
+        fail .Message("Window layout is not visible.")
+    }
+    let candidates: Vec<Candidate> = []
+    for other in m.windows {
+        if other.display != w.display || other.desktop != w.desktop || !other.visible || !other.floating() { continue }
+        candidates.push(Candidate { id: other.id, frame: other.frame })
+    }
+    m.window(nearest(w.frame, direction, candidates)?)?
+}
+
 fn Manager.neighbour(m: Manager, w: Window, target: str, tiled_only: bool) -> Window fails { Error } {
     let candidates: Vec<Candidate> = []
     let ids: Vec<u32> = []
@@ -262,12 +278,12 @@ fn Manager.command(mut m: Manager, action: str, move args: Vec<str>) needs { std
         }
         "swap" | "toggle-split" | "swap-split" | "split-ratio" => {
             if action == "swap" && args.len() == 1 && (args[0] == "next" || args[0] == "prev") && !selector.is_empty() { fail invalid() }
-            if action == "swap" && w.reason == "float-layout" && args.len() == 1 {
-                if args[0] == "next" || args[0] == "prev" { fail .Message("Window is not tiled.") }
-                let other = m.neighbour(w, args[0], false)?
+            if action == "swap" && w.floating() && args.len() == 1 {
+                if !DIRECTIONS.contains(args[0]) { fail .Message("Window is not tiled.") }
+                let other = m.floating_neighbour(w, args[0])?
+                m.enqueue([mutation(w, other.frame, WRITE_FRAME)?, mutation(other, w.frame, WRITE_FRAME)?])?
                 let _ = m.animations.remove(w.id)
                 let _ = m.animations.remove(other.id)
-                m.enqueue([mutation(w, other.frame, WRITE_FRAME)?, mutation(other, w.frame, WRITE_FRAME)?])?
             } else { m.edit_layout(w, action, args)? }
         }
         "move" | "resize" | "grid" => {

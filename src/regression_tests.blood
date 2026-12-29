@@ -96,3 +96,33 @@ test "Swift regression dialog rules respect manual float and multi-Space exclusi
         }
     }
 }
+
+test "eligibility distinguishes excluded windows from floating and pending windows" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            let m = fixture()
+            m.windows[0].movable = false
+            m.windows[0].subrole = "AXDialog"
+            m.classify()
+            assert m.windows[0].reason == "unsupported-subrole"
+            assert m.query("window", [])?.contains("\"tiling\":\"excluded\"")
+            m.windows[0].subrole = "AXStandardWindow"
+            m.classify()
+            assert m.windows[0].reason == "not-movable"
+            assert m.query("window", [])?.contains("\"tiling\":\"excluded\"")
+            m.windows[0].movable = true
+            m.windows[0].resizable = false
+            m.windows[0].minimized = true
+            m.classify()
+            assert m.windows[0].reason == "not-resizable"
+            m.windows[0].resizable = true
+            m.windows[0].minimized = false
+            m.windows[0].spaces = [99]
+            m.classify()
+            assert m.windows[0].reason == "pending"
+            m.windows[0].spaces = [99,10]
+            m.spaces[0].settings.layout = "master"
+            assert m.plan(0).get(42)? == screen()
+        }
+    }
+}

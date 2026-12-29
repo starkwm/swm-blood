@@ -193,3 +193,36 @@ test "command names suggest close matches and help resolves the specific action"
     assert usage(["window", "move", "-h"])?.contains("--absolute")
     assert expand_options(["--space=current", "label=chat"]) == ["--space", "current", "label=chat"]
 }
+
+test "float IPC returns the requested selection and rejects windows outside a layout" {
+    provide { std.Unsafe } {
+        provide { Focus, std.sys.Host, macos.fake.Mac, macos.system.Mac, Native, Bridge, skylight.fake.WindowServer } {
+            let d = Daemon { model: fixture() }
+            d.model.spaces[0].settings.layout = "master"
+            let _ = d.model.plan(0)
+            let states: Vec<str> = ["on", "off", "toggle"]
+            let replies: Vec<str> = ["float", "tile", "toggle"]
+            for i in 0..states.len() {
+                let command = wire_command("window", ["float", "--window", "42", states[i].clone()])?
+                let obj = std.json.object()
+                obj.push("id", string("test"))
+                obj.push("version", num(2))
+                obj.push("command", command)
+                let request = decode_request(obj.finish())?
+                assert d.dispatch(request)? == replies[i]
+                assert d.model.manual.get(42)? == (i != 1)
+                assert d.model.windows[0].reason == if i == 1 { "" } else { "manual" }
+            }
+            d.model.windows[0].spaces = [10,20]
+            let _ = d.model.plan(0)
+            let .Err(e) = try d.model.set_float(["off"]) else { assert false; return }
+            assert e.code() == "invalidRequest"
+            assert e.message() == "automatic tiling unavailable for window: 42"
+            d.model.windows[0].spaces = [10]
+            d.model.windows[0].resizable = false
+            let _ = d.model.plan(0)
+            assert (try d.model.set_float(["off"])) is .Err(_)
+            assert d.model.manual.get(42)?
+        }
+    }
+}

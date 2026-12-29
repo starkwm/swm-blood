@@ -118,6 +118,7 @@ fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str ne
     let action = args[0]
     d.model.log("debug", "daemon recv: ${request.command} $action")
     let rest = args.slice(1, args.len())
+    let message = ""
     match request.command {
         "query" => {
             if action == "windows" || action == "window" { return d.model.query_snapshot(action, rest, window_info())? }
@@ -175,7 +176,8 @@ fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str ne
                 d.submitted = .Some(transfer)
                 return ""
             }
-            d.model.command(action, rest)?
+            if action == "float" { message = d.model.set_float(rest)? }
+            else { d.model.command(action, rest)? }
             if action == "move" || action == "minimize" || action == "unminimize" { return "" }
         }
         "display" => {
@@ -188,7 +190,7 @@ fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str ne
     d.refused.clear()
     let focus = d.model.focus
     d.reflow(focus)
-    ""
+    message
 }
 
 fn Daemon.poll(mut d: Daemon, socket: ipc.service.Socket, delay: u64) needs { std.Unsafe, Focus,

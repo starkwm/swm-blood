@@ -227,6 +227,20 @@ fn Manager.focus_display(mut m: Manager, target: str) needs { std.Unsafe, Focus,
     if !focus_hit(hit, 0) { fail .Internal("Cannot focus display.") }
 }
 
+fn Manager.set_float(mut m: Manager, move args: Vec<str>) -> str needs { Bridge, macos.system.Mac } fails { Error } {
+    let selector = take_option(mut args, "--window")? ?? ""
+    if args.len() != 1 { fail invalid() }
+    let mode = float_mode(args[0])?
+    let w = m.select(selector)?
+    if w.desktop == 0 || (!w.reason.is_empty() && !w.floating() && w.reason != "minimized") {
+        fail .Message("automatic tiling unavailable for window: ${w.id}")
+    }
+    let overridden = m.manual.get(w.id) ?? (management(m.rules, w) == .Some(false))
+    let _ = m.animations.remove(w.id)
+    m.manual.insert(w.id, if mode == "toggle" { !overridden } else { mode == "float" })
+    mode
+}
+
 fn Manager.command(mut m: Manager, action: str, move args: Vec<str>) needs { std.Unsafe, Focus, Native, macos.system.Mac, macos.apps.Apps } fails { Error } {
     if action == "focus" || action == "warp" || action == "minimize" || action == "unminimize" {
         if action == "focus" && args.len() == 1 && (args[0] == "next" || args[0] == "prev") {
@@ -267,16 +281,6 @@ fn Manager.command(mut m: Manager, action: str, move args: Vec<str>) needs { std
     let selector = take_option(mut args, "--window")? ?? ""
     let w = m.select(selector)?
     match action {
-        "float" => {
-            if args.len() != 1 { fail invalid() }
-            let value = match args[0] {
-                "on" => true
-                "off" => false
-                "toggle" => !(m.manual.get(w.id) ?? (w.reason == "rule"))
-                _ => fail invalid()
-            }
-            m.manual.insert(w.id, value)
-        }
         "swap" | "toggle-split" | "swap-split" | "split-ratio" => {
             if action == "swap" && args.len() == 1 && (args[0] == "next" || args[0] == "prev") && !selector.is_empty() { fail invalid() }
             if action == "swap" && w.floating() && args.len() == 1 {

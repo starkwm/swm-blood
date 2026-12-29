@@ -243,3 +243,21 @@ test "float focus cycles include dialogs and skip minimized or ambiguous fixed w
         }
     }
 }
+
+test "floating the focused window clears its insertion anchor" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            let m = fixture()
+            m.spaces[0].settings.layout = "dwindle"
+            for id in [43u32,44] {
+                m.windows.push(Window { id, pid: 11, app: "Finder", display: 7, spaces: [10], frame: screen() })
+            }
+            let _ = m.plan(0)
+            let _ = m.set_float(["on"])?
+            m.windows.push(Window { id: 45, pid: 11, app: "Finder", display: 7, spaces: [10], frame: screen() })
+            let frames = m.plan(42)
+            assert frames.get(43)? == box_at(-1000.0, 20.0, 500.0, 700.0)
+            assert frames.get(45)? == box_at(-500.0, 370.0, 500.0, 350.0)
+        }
+    }
+}

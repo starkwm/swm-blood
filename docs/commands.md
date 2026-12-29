@@ -34,6 +34,8 @@ Three settings are global only. `focus-follows-mouse` accepts off, autofocus or 
 
 ## Windows and displays
 
+`swm window float on|off|toggle` prints `float`, `tile` or `toggle` on success. The selected window must be eligible for automatic tiling on a single desktop Space. Floating preserves its position in the layout. Directional swaps between floating windows stay within the same display and Space.
+
 ```fish
 swm window focus next
 swm window warp recent

@@ -47,6 +47,7 @@ struct Window {
 fn Window.space(w: Window) -> u64 { w.spaces.get_cloned(0) ?? 0 }
 
 struct Manager {
+    animation_gates: Map<u32, u64> = Map.new()
     level: str = "info"
     actions: Vec<Action> = []
     receipt: Option<Receipt> = .None

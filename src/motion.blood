@@ -66,15 +66,26 @@ fn Animation.frame(a: Animation, now: u64) -> macos.Rect {
     }
 }
 
-fn Manager.arrange(mut m: Manager, w: Window, target: macos.Rect) needs { macos.system.Mac } fails { Error } {
+// An entered dispatch group means this animation may still write. Each
+// submitted worker holds its own reference until it has finished with the gate.
+fn Manager.cancel_animation(mut m: Manager, id: u32) needs { Native } {
+    let _ = m.animations.remove(id)
+    if m.animation_gates.remove(id) is .Some(gate) {
+        Native.leave_group(gate)
+        Native.release_group(gate)
+    }
+}
+
+fn Manager.arrange(mut m: Manager, w: Window, target: macos.Rect) needs { Native, macos.system.Mac } fails { Error } {
     if m.motion.duration == 0.0 || reduce_motion() {
-        let _ = m.animations.remove(w.id)
+        m.cancel_animation(w.id)
         m.place(w, target)?
         return
     }
     if m.animations.get_view(w.id) is .Some(a) {
         if a.target == target { return }
     }
+    m.cancel_animation(w.id)
     m.animations.insert(w.id, Animation {
         start: macos.system.uptime_ns(), duration: (m.motion.duration * 1000000000.0).to_u64()
         curve: m.motion.curve.clone(), window: w.clone(), target, tiled: w.reason.is_empty()

@@ -161,7 +161,7 @@ test "an expired worker retains its PID until completion without blocking anothe
         let w = m.window(42)?
         m.place(w, screen())?
         let group = Native.group()
-        let b = Batch { group, buffer: macos.system.words(11), count: 1 }
+        let b = Batch { group, buffer: macos.system.words(1 + JOB_SIZE / 8), count: 1 }
         m.actions[0].batch = .Some(b)
         m.actions[0].deadline = 0
         Gate.enter(group)

@@ -246,7 +246,7 @@ test "float focus cycles include dialogs and skip minimized or ambiguous fixed w
 
 test "floating the focused window clears its insertion anchor" {
     provide { std.Unsafe } {
-        provide { Bridge, macos.system.Mac } {
+        provide { Native, Bridge, macos.system.Mac } {
             let m = fixture()
             m.spaces[0].settings.layout = "dwindle"
             for id in [43u32,44] {

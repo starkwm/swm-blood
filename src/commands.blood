@@ -227,7 +227,7 @@ fn Manager.focus_display(mut m: Manager, target: str) needs { std.Unsafe, Focus,
     if !focus_hit(hit, 0) { fail .Internal("Cannot focus display.") }
 }
 
-fn Manager.set_float(mut m: Manager, move args: Vec<str>) -> str needs { Bridge, macos.system.Mac } fails { Error } {
+fn Manager.set_float(mut m: Manager, move args: Vec<str>) -> str needs { Native, Bridge, macos.system.Mac } fails { Error } {
     let selector = take_option(mut args, "--window")? ?? ""
     if args.len() != 1 { fail invalid() }
     let mode = float_mode(args[0])?
@@ -236,7 +236,7 @@ fn Manager.set_float(mut m: Manager, move args: Vec<str>) -> str needs { Bridge,
         fail .Message("automatic tiling unavailable for window: ${w.id}")
     }
     let overridden = m.manual.get(w.id) ?? (management(m.rules, w) == .Some(false))
-    let _ = m.animations.remove(w.id)
+    m.cancel_animation(w.id)
     m.manual.insert(w.id, if mode == "toggle" { !overridden } else { mode == "float" })
     mode
 }
@@ -287,8 +287,8 @@ fn Manager.command(mut m: Manager, action: str, move args: Vec<str>) needs { std
                 if !DIRECTIONS.contains(args[0]) { fail .Message("Window is not tiled.") }
                 let other = m.floating_neighbour(w, args[0])?
                 m.enqueue([mutation(w, other.frame, WRITE_FRAME)?, mutation(other, w.frame, WRITE_FRAME)?])?
-                let _ = m.animations.remove(w.id)
-                let _ = m.animations.remove(other.id)
+                m.cancel_animation(w.id)
+                m.cancel_animation(other.id)
             } else { m.edit_layout(w, action, args)? }
         }
         "move" | "resize" | "grid" => {
@@ -297,7 +297,7 @@ fn Manager.command(mut m: Manager, action: str, move args: Vec<str>) needs { std
             if m.animations.get_view(w.id) is .Some(a) { base.frame = a.target }
             let target = m.geometry(base, action, move args)?
             if transfer_display {
-                let _ = m.animations.remove(w.id)
+                m.cancel_animation(w.id)
                 m.place(w, target)?
             } else { m.arrange(w, target)? }
         }

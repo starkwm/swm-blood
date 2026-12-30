@@ -20,6 +20,9 @@ shareable extern service Native {
     @c_symbol("swm_discard_read")
     fn discard_read() -> std.ffi.CFn<fn(u64)>
     fn deadline(base: u64, delta: i64) -> u64 = "dispatch_time"
+    fn enter_group(group: u64) = "dispatch_group_enter"
+    fn leave_group(group: u64) = "dispatch_group_leave"
+    fn retain_group(group: u64) = "dispatch_retain"
     fn group() -> u64 = "dispatch_group_create"
     fn queue(priority: i64, flags: u64) -> u64 = "dispatch_get_global_queue"
     fn submit(group: u64, queue: u64, context: u64, work: std.ffi.CFn<fn(u64)>) = "dispatch_group_async_f"

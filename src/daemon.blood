@@ -40,8 +40,12 @@ fn Daemon.transaction(mut d: Daemon, args: Vec<str>) -> str needs { macos.system
         d.model.motion = saved.motion.clone()
         d.model.defaults = saved.defaults.clone()
         for s in mut d.model.spaces {
-            s.settings = saved.settings.get(s.id) ?? saved.defaults.clone()
-            s.reset_splits("split-ratio")
+            let previous = saved.settings.get(s.id) ?? saved.defaults.clone()
+            let reset_ratio = s.settings.split != previous.split
+            let clear_direction = s.settings.preserve && !previous.preserve
+            s.settings = move previous
+            if reset_ratio { s.reset_splits("split-ratio") }
+            if clear_direction { s.reset_splits("preserve-split") }
         }
     } else if args[0] == "commit" {
         d.model.rules = saved.staged.rules.clone()

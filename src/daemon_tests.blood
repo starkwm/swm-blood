@@ -248,3 +248,32 @@ test "reload rollback preserves custom splits unless the Space ratio changed" {
         }
     }
 }
+
+test "query IPC separates zero from omitted IDs and validates numeric types" {
+    let m = fixture()
+    assert m.query("window", [])?.contains("Finder")
+    assert m.query("window", ["0"])? == "null"
+    assert m.query("displays", ["--window", "0"])? == "null"
+    assert m.query("spaces", ["--window", "0"])? == "null"
+    assert m.query("windows", ["--window", "4294967295"])? == "null"
+    assert (try m.query("window", ["4294967296"])) is .Err(_)
+    assert (try m.query("display", ["9223372036854775808"])) is .Err(_)
+    let bad = std.json.Value.parse(r#"{"id":"id","version":2,"command":{"query":{"_0":"windows","_1":{"window":{"_0":"42"}}}}}"#)?
+    assert (try decode_request(bad)) is .Err(_)
+    m.displays.push(Display { id: 8, uuid: "Second", frame: screen(), usable: screen(), current: 20 })
+    m.active = 20
+    assert m.query("display", [])?.contains("\"id\":8")
+    assert m.query("displays", ["--window", "42"])?.contains("\"id\":7")
+}
+
+test "window IPC identifies absent focus, recent selection and missing windows" {
+    let m = fixture()
+    m.focus = 0
+    let .Err(focused) = try m.select("") else { assert false; return }
+    let .Err(recent) = try m.select("recent") else { assert false; return }
+    let .Err(missing) = try m.select("88") else { assert false; return }
+    assert focused.message() == "no focused window"
+    assert recent.message() == "no recent window"
+    assert missing.message() == "window not found: 88"
+    assert missing.code() == "invalidRequest"
+}

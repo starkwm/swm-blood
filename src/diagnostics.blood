@@ -20,6 +20,7 @@ fn diagnose(path: str, args: Vec<str>, cause: Error) -> Error {
     for arg in args {
         if !option.is_empty() {
             selectors += 1
+            if path.starts_with("query ") && arg.starts_with("-") { return argument_error(path, option, .None) }
             if option.starts_with("--window ") && (std.num.parse_u64(arg) ?? 0) > 4294967295 {
                 return argument_error(path, option, .Some(arg.clone()))
             }
@@ -36,6 +37,8 @@ fn diagnose(path: str, args: Vec<str>, cause: Error) -> Error {
             if arg == "--absolute" && (path == "window move" || path == "window resize") { continue }
             option = option_label("$path $arg")
             if option.is_empty() { return usage_error(path, "Unknown option '$arg'") }
+        } else if path.starts_with("query ") && arg.starts_with("-") {
+            return usage_error(path, "Unknown option '$arg'")
         } else { values.push(arg.clone()) }
     }
     if !option.is_empty() { return argument_error(path, option, .None) }

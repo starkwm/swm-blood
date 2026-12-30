@@ -69,7 +69,10 @@ fn Rule.parse(args: Vec<str>) -> Rule needs { Bridge, macos.system.Mac } fails {
             "space" => { let _ = number(value)? }
             "display" => if !valid_uuid(value) { let _ = number(value)? }
             "manage" => if value != "on" && value != "off" { fail invalid() }
-            "label" => if (try integer(value)) is .Ok(_) { fail invalid() }
+            "label" => {
+                let numeric: Option<i64> = try std.num.parse_i64(value)
+                if numeric.is_some() { fail .Message("rule label must not be an integer") }
+            }
             _ => fail .Message("Unsupported rule property '$key'.")
         }
         rule.properties.insert(key, value)

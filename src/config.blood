@@ -12,7 +12,7 @@ fn integer(text: str) -> i64 fails { Error } {
 
 fn number(text: str) -> u64 fails { Error } {
     let n = try { std.num.parse_u64(text)? } catch { _ => fail invalid() }
-    if n == 0 { fail invalid() }
+    if n == 0 || n > 9223372036854775807 { fail invalid() }
     n
 }
 

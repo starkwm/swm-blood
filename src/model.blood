@@ -88,7 +88,7 @@ fn Manager.space_index(m: Manager, id: u64) -> u64 fails { Error } {
 
 fn Manager.window(m: Manager, id: u32) -> Window fails { Error } {
     for w in m.windows { if w.id == id { return w.clone() } }
-    fail .Message("Window not found.")
+    fail .Message("window not found: $id")
 }
 
 fn Manager.configure(mut m: Manager, key: str, move args: Vec<str>) -> str fails { Error } {

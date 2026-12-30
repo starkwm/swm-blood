@@ -21,7 +21,7 @@ struct Daemon {
 fn Daemon.transaction(mut d: Daemon, args: Vec<str>) -> str needs { macos.system.Mac } fails { Error } {
     if args.len() != 2 { fail invalid() }
     if args[0] == "begin" {
-        if d.reload.is_some() { fail .Message("Reload already in progress.") }
+        if d.reload.is_some() { fail .Message("a configuration reload is already in progress") }
         let pid = number(args[1])?
         if pid > 2147483647 { fail invalid() }
         let token = uuid()
@@ -163,7 +163,7 @@ fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str ne
             if !d.dragging.is_empty() && (action == "move" || action == "grid" || action == "resize") {
                 let copy = rest.clone()
                 let target = d.model.select(take_option(mut copy, "--window")? ?? "")?
-                if d.dragging.contains(target.id) { fail .Message("Finish dragging before changing window geometry.") }
+                if d.dragging.contains(target.id) { fail .Message("window is being dragged: ${target.id}") }
             }
             if action == "move" && rest.contains("--space") {
                 let target = take_option(mut rest, "--space")? ?? ""

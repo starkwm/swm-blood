@@ -157,16 +157,15 @@ fn wire_command(cmd: str, args: Vec<str>) -> std.json.Value fails { Error } {
     let rest = args.slice(1, args.len())
     let v = args.get_cloned(1) ?? ""
     if cmd == "query" {
-        if action == "window" && rest.len() == 1 && number(v)? > 4294967295 { fail invalid() }
-        if v == "--window" && rest.len() == 2 && number(rest[1])? > 4294967295 { fail invalid() }
         let kinds: Vec<str> = ["display", "space", "window"]
         if kinds.contains(action) && rest.len() <= 1 {
-            return binary("query", string("${action}s"), if rest.is_empty() { tag(action) } else { unary(action, num(number(v)?)) })
+            return binary("query", string("${action}s"), if rest.is_empty() { tag(action) } else { unary(action, num(query_number(action, v)?)) })
         }
         if action != "windows" && action != "spaces" && action != "displays" { fail invalid() }
         if rest.is_empty() { return binary("query", string(action), tag("none")) }
         if rest.len() != 2 || !v.starts_with("--") || !kinds.contains(v[2..v.len()]) { fail invalid() }
-        return binary("query", string(action), unary(v[2..v.len()], num(number(rest[1])?)))
+        let kind = v[2..v.len()]
+        return binary("query", string(action), unary(kind, num(query_number(kind, rest[1])?)))
     }
     if cmd == "config" { return unary("config", wire_config(action, rest)?) }
     if cmd == "window" { return unary("window", wire_window(action, rest)?) }

@@ -36,6 +36,8 @@ fn Motion.configure(mut motion: Motion, key: str, args: Vec<str>) -> str fails {
 }
 
 struct Animation {
+    phase: u64 = WRITE_FRAME
+    verify_at: u64 = 0
     tiled: bool = false
     start: u64
     duration: u64

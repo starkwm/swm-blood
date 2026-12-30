@@ -31,3 +31,37 @@ test "animated growth rolls back position while shrinking and direct writes rest
         assert FrameTrace.writes() == [120.0, -10.0, 200.0]
     }
 }
+
+test "settlement corrects position drift once and tolerates one point of error" {
+    let target = screen()
+    let actual = target
+    actual.x += 1.0
+    actual.height -= 1.0
+    assert verify_frame(VERIFY_FRAME, actual, target) == VERIFIED
+    actual.y += 2.0
+    assert verify_frame(VERIFY_FRAME, actual, target) == VERIFY_FRAME
+    assert verify_frame(VERIFY_CORRECTION, actual, target) == VERIFY_CORRECTION
+    assert verify_frame(VERIFY_CORRECTION, target, target) == VERIFIED
+}
+
+test "final writes schedule delayed verification and stop after a single correction" {
+    provide { Native, macos.system.Mac, std.sys.Host } {
+        let m = fixture()
+        m.animations.insert(42, Animation { start: 7, duration: 1, curve: "linear", window: m.window(42)?, target: screen() })
+        for phase in [WRITE_FRAME, VERIFY_FRAME, VERIFY_CORRECTION] {
+            let job = FrameJob { id: 42, pid: 11, generation: 7, op: phase,
+                x: -1000.0, y: 20.0, width: 1000.0, height: 700.0, actual_width: 1000.0, actual_height: 700.0 }
+            let buffer = macos.system.words(1 + JOB_SIZE / 8)
+            let _ = Native.save_job(buffer + 8, job, JOB_SIZE)
+            m.workers.insert(11, Batch { group: Native.group(), buffer, count: 1 })
+            let now = macos.system.uptime_ns()
+            m.reap(true)
+            if phase == VERIFY_CORRECTION { assert !m.animations.contains(42) }
+            else {
+                let a = m.animations.get(42)?
+                assert a.verify_at >= now + 100_000_000
+                assert a.phase == if phase == WRITE_FRAME { VERIFY_FRAME } else { VERIFY_CORRECTION }
+            }
+        }
+    }
+}

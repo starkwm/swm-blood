@@ -64,7 +64,7 @@ fn Daemon.reflow(mut d: Daemon, insertion: u32) needs { std.sys.Stdio, Bridge, N
     for id in d.model.animations.keys_view() {
         if d.model.animations.get_view(id) is .Some(a) && a.tiled && !frames.contains(id) { cancel.push(id) }
     }
-    for id in cancel { let _ = d.model.animations.remove(id) }
+    for id in cancel { d.model.cancel_animation(id) }
     let attempted = Map.new<u32, macos.Rect>()
     for i in 0..d.model.windows.len() {
         let w = d.model.windows[i].clone()
@@ -101,7 +101,7 @@ fn Daemon.refresh(mut d: Daemon) needs {
         for w in d.model.windows {
             if before.lookup(w.id) is .Some(old) && old != w.frame {
                 let _ = d.dragging.insert(w.id)
-                let _ = d.model.animations.remove(w.id)
+                d.model.cancel_animation(w.id)
             }
         }
     }
@@ -170,7 +170,7 @@ fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str ne
                 if destination == w.space() { return "" }
                 let transfer = d.model.transfer_to(w, destination)?
                 d.check_available(transfer)?
-                let _ = d.model.animations.remove(w.id)
+                d.model.cancel_animation(w.id)
                 if d.model.workers.contains(w.pid) || d.model.writing(w.pid) { fail .Message("Window is busy.") }
                 move_space(w, destination)?
                 d.submitted = .Some(transfer)

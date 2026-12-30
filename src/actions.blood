@@ -94,6 +94,11 @@ fn Batch.retire(b: Batch) needs { Native } {
 }
 
 fn Manager.stop_writes(mut m: Manager) needs { Native } {
+    for gate in m.animation_gates.values_view() {
+        Native.leave_group(gate)
+        Native.release_group(gate)
+    }
+    m.animation_gates.clear()
     for pid in m.workers.keys_view() {
         if m.workers.lookup(pid) is .Some(batch) { batch.retire() }
     }

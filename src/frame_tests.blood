@@ -87,3 +87,29 @@ test "cancelling after a move suppresses resize and rollback" {
         }
     }
 }
+
+service UITrace { fn events() -> Vec<i32> }
+
+layer RecordingUI: EnhancedUI, UITrace {
+    let trace: std.sync.Shared<std.sync.Mutex<Vec<i32>>> = std.sync.Shared.new_mutex<Vec<i32>>([])
+    fn suspend(pid: i32) -> u64 {
+        trace.with_mutex { mut t => t.push(pid) }
+        if pid == 11 { 11 } else { 0 }
+    }
+    fn restore(app: u64) {
+        trace.with_mutex { mut t => t.push(-app.to_i32()) }
+    }
+    fn events() -> Vec<i32> { trace.with_mutex { mut t => t.clone() } }
+}
+
+test "frame batches suspend Enhanced UI once per app and restore only enabled apps" {
+    provide { RecordingUI } {
+        let apps = Map.new<i32, u64>()
+        suspend_ui(mut apps, 11)
+        suspend_ui(mut apps, 12)
+        suspend_ui(mut apps, 11)
+        suspend_ui(mut apps, 12)
+        restore_ui(apps)
+        assert UITrace.events() == [11,12,-11]
+    }
+}

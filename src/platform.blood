@@ -358,6 +358,29 @@ fn minimize(w: Window, value: bool) needs { macos.system.Mac, Native } fails { E
     if !set_attribute(el, "AXMinimized", flag_value) { fail .Internal("Cannot change minimized state.") }
 }
 
+service EnhancedUI {
+    fn suspend(pid: i32) -> u64
+    fn restore(app: u64)
+}
+
+layer EnhancedUI.Live: EnhancedUI needs { macos.system.Mac, Native } {
+    fn suspend(pid: i32) -> u64 {
+        let app = macos.system.Mac.ax_app(pid)
+        if app == 0 { return 0 }
+        let _ = macos.system.Mac.ax_set_timeout(app, 0.25)
+        if !flag(app, "AXEnhancedUserInterface") {
+            macos.system.Mac.release(app)
+            return 0
+        }
+        let _ = set_attribute(app, "AXEnhancedUserInterface", macos.system.symbol_value(Native.false_symbol()))
+        app
+    }
+    fn restore(app: u64) {
+        defer macos.system.Mac.release(app)
+        let _ = set_attribute(app, "AXEnhancedUserInterface", macos.system.symbol_value(macos.system.Mac.boolean_true_symbol()))
+    }
+}
+
 service FrameWriter {
     fn position(el: u64, point: macos.Point) -> bool
     fn resize(el: u64, size: macos.Size) -> bool

@@ -55,10 +55,22 @@ priv fn apply_frame(el: u64, current: macos.Rect, target: macos.Rect, animated: 
     fail .Internal("Cannot move window.")
 }
 
+priv fn suspend_ui(mut apps: Map<i32, u64>, pid: i32) needs { EnhancedUI } {
+    if !apps.contains(pid) { apps.insert(pid, EnhancedUI.suspend(pid)) }
+}
+
+priv fn restore_ui(apps: Map<i32, u64>) needs { EnhancedUI } {
+    for app in apps.values_view() {
+        if app != 0 { EnhancedUI.restore(app) }
+    }
+}
+
 @c_fn("swm_apply_frames")
 priv fn apply_frames(buffer: u64) needs { macos.system.Mac, Native } {
     let pool = macos.system.Mac.pool_push()
     defer macos.system.Mac.pool_pop(pool)
+    let apps = Map.new<i32, u64>()
+    defer { provide { EnhancedUI.Live } { restore_ui(apps) } }
     let count = macos.system.word(buffer, 0)
     for i in 0..count {
         let address = buffer + 8 + i * JOB_SIZE
@@ -86,6 +98,9 @@ priv fn apply_frames(buffer: u64) needs { macos.system.Mac, Native } {
                 let _ = Native.save_job(address, job, JOB_SIZE)
                 continue
             }
+        }
+        if original != target && active_write(job.gate) {
+            provide { EnhancedUI.Live } { suspend_ui(mut apps, job.pid) }
         }
         // Direct actions use generation zero. Animation jobs carry their start time.
         let result = provide { FrameWriter.Live } { try apply_frame(el, original, target, job.generation != 0, job.gate) }

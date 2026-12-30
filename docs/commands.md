@@ -13,7 +13,7 @@ swm query display
 swm query space
 ```
 
-Singular queries default to the focused object and accept an optional one-based display or Space index, or a window ID. Plural queries accept one of `--display INDEX`, `--space INDEX` or `--window ID`. Selecting a single object returns JSON null if missing. An empty collection returns an empty array. Use indexes for commands even when the JSON includes native IDs.
+Singular queries default to the focused object and accept an optional one-based display or Space index, or a window ID. An explicit window ID of `0` returns `null`. Omit the ID to query the focused window. Plural queries accept one of `--display INDEX`, `--space INDEX` or `--window ID`. Selecting a single object returns JSON null if missing. An empty collection returns an empty array. Use indexes for commands even when the JSON includes native IDs.
 
 ## Settings
 

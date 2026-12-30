@@ -138,6 +138,9 @@ fn decode_request(envelope: std.json.Value) -> ipc.message.ControlRequest fails 
         let sel = member(body, "_1")
         let which = variant(sel)?
         let index = first(sel)?
+        if kind != "displays" && kind != "windows" && kind != "spaces" { fail invalid() }
+        if which != "none" && which != "window" && which != "space" && which != "display" { fail invalid() }
+        if !index.is_null() && (which == "none" || !index.is_number()) { fail invalid() }
         if which != "none" && index.is_null() {
             if kind != "${which}s" { fail invalid() }
             args.push(which.clone())

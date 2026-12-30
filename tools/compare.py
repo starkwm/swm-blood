@@ -21,6 +21,10 @@ query windows --window 4294967295
 query displays --space 1
 query spaces --display 1
 query window 42
+query window 0
+query spaces --window 0
+query windows --window 0
+query display 9223372036854775807
 query windows --display=2
 query windows --space 1
 config gap
@@ -122,6 +126,8 @@ def compare_cli(reference):
     errors.extend([
         "start --log-level verbose", "start --log-level", "window focus 0", "window focus",
         "window grid 0 1 0 0 1 1", "window move 1", "window resize 1", "window move abc 2",
+        "query window -1", "query windows --window -1",
+        "query display 9223372036854775808", "query windows --space 9223372036854775808",
         "query window 4294967296", "query display 0", "query windows --display 0",
         "config layout bogus", "config gap bad", "config master-ratio 2", "space activate 0",
         "window swap --window 1 next", "query windows --space 1 --display 2",

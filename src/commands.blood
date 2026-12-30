@@ -47,8 +47,15 @@ fn Manager.target_display(m: Manager, current: u32, target: str) -> Display fail
 }
 
 fn Manager.select(m: Manager, target: str) -> Window fails { Error } {
-    if target.is_empty() { return m.window(m.focus)? }
-    if target == "recent" { return m.window(m.recent)? }
+    if target.is_empty() {
+        if m.focus == 0 { fail .Message("no focused window") }
+        return m.window(m.focus)?
+    }
+    if target == "recent" {
+        if m.recent == 0 { fail .Message("no recent window") }
+        return m.window(m.recent)?
+    }
+    if target == "0" { fail .Message("invalid window selector: 0") }
     let id = number(target)?
     if id > 4294967295 { fail invalid() }
     m.window(id.to_u32())?
@@ -79,11 +86,11 @@ fn Manager.cycled(m: Manager, source: u32, direction: str, fallback: bool) -> Wi
     }
     for i in 0..ids.len() {
         if source == ids[i] {
-            if ids.len() < 2 { fail .Message("No other window to cycle.") }
+            if ids.len() < 2 { fail .Message("no available window to cycle") }
             return m.window(ids[cycle(i, ids.len(), direction)])?
         }
     }
-    if !fallback || ids.is_empty() { fail .Message("No available window to cycle.") }
+    if !fallback || ids.is_empty() { fail .Message("no available window to cycle") }
     m.window(if direction == "next" { ids[0] } else { ids[ids.len() - 1] })?
 }
 
@@ -110,7 +117,7 @@ fn Manager.neighbour(m: Manager, w: Window, target: str, tiled_only: bool) -> Wi
     let layout = m.spaces[i].layouts.get(w.display) ?? Layout {}
     for leaf in layout.leaves { if !layout.hidden.contains(leaf.id) { ids.push(leaf.id) } }
     if target == "master" {
-        if m.spaces[i].settings.layout != "master" || ids.is_empty() { fail .Message("No master window.") }
+        if m.spaces[i].settings.layout != "master" || ids.is_empty() { fail .Message("window is not in a master layout: ${w.id}") }
         return m.window(ids[0])?
     }
     for other in m.windows {
@@ -122,21 +129,35 @@ fn Manager.neighbour(m: Manager, w: Window, target: str, tiled_only: bool) -> Wi
     m.window(nearest(w.frame, target, candidates)?)?
 }
 
+priv fn layout_error(id: u32, action: str, args: Vec<str>) -> Error {
+    let target = args.get_cloned(0) ?? ""
+    match action {
+        "split-ratio" => .Message("window has no dwindle split: $id")
+        "toggle-split" => .Message("window has no dwindle split to toggle, or preserve-split is off: $id")
+        "swap-split" => .Message("window has no dwindle split to swap: $id")
+        _ => match target {
+            "master" => .Message("window is not in a master layout: $id")
+            "next" | "prev" => .Message("window has no swap-cycle neighbour: $id")
+            _ => .Message("window has no swappable neighbour in direction: $target")
+        }
+    }
+}
+
 fn Manager.edit_layout(mut m: Manager, w: Window, action: str, args: Vec<str>) fails { Error } {
     let index = m.space_index(w.space())?
     let s = m.spaces[index].settings.clone()
     let l = m.spaces[index].layouts.get(w.display) ?? Layout {}
-    if !w.reason.is_empty() { fail .Message("Window is not tiled.") }
+    if !w.reason.is_empty() { fail layout_error(w.id, action, args) }
     if action == "swap" {
         if args.len() != 1 { fail invalid() }
-        let other = m.neighbour(w, args[0], true)?
+        let other = try { m.neighbour(w, args[0], true)? } catch { _ => fail layout_error(w.id, action, args) }
         for leaf in mut l.leaves {
             if leaf.id == w.id { leaf.id = other.id }
             else if leaf.id == other.id { leaf.id = w.id }
         }
     } else {
-        if s.layout != "dwindle" { fail .Message("Requires dwindle layout.") }
-        let .Some(path) = l.visible_parent(w.id) else { fail .Message("No split.") }
+        if s.layout != "dwindle" { fail layout_error(w.id, action, args) }
+        let .Some(path) = l.visible_parent(w.id) else { fail layout_error(w.id, action, args) }
         let .Some(split) = l.branches.lookup(path) else { fail invalid() }
         if action == "split-ratio" {
             if args.len() != 1 { fail invalid() }
@@ -145,7 +166,7 @@ fn Manager.edit_layout(mut m: Manager, w: Window, action: str, args: Vec<str>) f
             if !args.is_empty() { fail invalid() }
             if action == "swap-split" { split.reversed = !split.reversed }
             else {
-                if !s.preserve { fail .Message("Enable preserve-split first.") }
+                if !s.preserve { fail layout_error(w.id, action, args) }
                 split.vertical = .Some(!(split.vertical ?? false))
             }
         }
@@ -169,7 +190,7 @@ fn Manager.geometry(m: Manager, w: Window, action: str, move args: Vec<str>) -> 
             return transfer(w.frame, m.display(w.display)?.usable, m.target_display(w.display, target)?.usable)
         }
     }
-    if w.reason.is_empty() { fail .Message("window is tiled") }
+    if w.reason.is_empty() { fail .Message("window is tiled: ${w.id}") }
     let absolute = args.contains("--absolute")
     let values: Vec<i64> = []
     let seen = false
@@ -194,7 +215,10 @@ fn Manager.geometry(m: Manager, w: Window, action: str, move args: Vec<str>) -> 
         r.width = if absolute { x } else { r.width + x }
         r.height = if absolute { y } else { r.height + y }
     }
-    if !r.is_valid() { fail .Message("Width and height must be positive.") }
+    if !r.is_valid() {
+        if absolute { fail .Message("window size must be positive: ${values[0]}x${values[1]}") }
+        fail .Message("window resize would leave a size of ${r.width.to_i64()}x${r.height.to_i64()}")
+    }
     r
 }
 
@@ -255,7 +279,7 @@ fn Manager.command(mut m: Manager, action: str, move args: Vec<str>) needs { std
         }
         if args.len() > 1 || (args.is_empty() && (action == "focus" || action == "unminimize")) { fail invalid() }
         let target = args.get_cloned(0) ?? ""
-        let w = if action == "minimize" || action == "unminimize" || target == "recent" || target.is_empty() || (try number(target)) is .Ok(_) {
+        let w = if action == "minimize" || action == "unminimize" || target == "recent" || target.is_empty() || target == "0" || (try number(target)) is .Ok(_) {
             m.select(target)?
         } else {
             let start = m.focus
@@ -263,7 +287,11 @@ fn Manager.command(mut m: Manager, action: str, move args: Vec<str>) needs { std
                 let p = cursor()
                 if hit_test(p) is .Some(hit) && (try m.window(hit.id)) is .Ok(_) { start = hit.id }
             }
-            m.neighbour(m.window(start)?, target, false)?
+            let origin = if start == m.focus { m.select("")? } else { m.window(start)? }
+            try { m.neighbour(origin, target, false)? } catch {
+                _ => fail .Message(if action == "focus" { "window has no focusable neighbour in direction: $target" }
+                    else { "window has no available neighbour in direction: $target" })
+            }
         }
         if action == "focus" { m.focus_window(w)? }
         else if action == "warp" {
@@ -284,8 +312,8 @@ fn Manager.command(mut m: Manager, action: str, move args: Vec<str>) needs { std
         "swap" | "toggle-split" | "swap-split" | "split-ratio" => {
             if action == "swap" && args.len() == 1 && (args[0] == "next" || args[0] == "prev") && !selector.is_empty() { fail invalid() }
             if action == "swap" && w.floating() && args.len() == 1 {
-                if !DIRECTIONS.contains(args[0]) { fail .Message("Window is not tiled.") }
-                let other = m.floating_neighbour(w, args[0])?
+                if !DIRECTIONS.contains(args[0]) { fail layout_error(w.id, action, args) }
+                let other = try { m.floating_neighbour(w, args[0])? } catch { _ => fail layout_error(w.id, action, args) }
                 m.enqueue([mutation(w, other.frame, WRITE_FRAME)?, mutation(other, w.frame, WRITE_FRAME)?])?
                 m.cancel_animation(w.id)
                 m.cancel_animation(other.id)

@@ -226,3 +226,25 @@ test "float IPC returns the requested selection and rejects windows outside a la
         }
     }
 }
+
+test "reload rollback preserves custom splits unless the Space ratio changed" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            let d = Daemon { model: fixture() }
+            let _ = d.model.configure("layout", ["dwindle"])?
+            d.model.windows.push(Window { id: 43, pid: 11, app: "Finder", display: 7, spaces: [10], frame: screen() })
+            let _ = d.model.plan(0)
+            d.model.edit_layout(d.model.window(42)?, "split-ratio", ["0.35"])?
+            let token = d.transaction(["begin", "25"])?
+            let _ = d.model.configure("gap", ["12"])?
+            let _ = d.model.configure("split-ratio", ["--space", "2", "0.7"])?
+            let _ = d.transaction(["rollback", token])?
+            assert d.model.plan(0).get(42)?.width == 350.0
+            let next = d.transaction(["begin", "25"])?
+            let _ = d.model.configure("split-ratio", ["0.8"])?
+            assert d.model.plan(0).get(42)?.width == 800.0
+            let _ = d.transaction(["rollback", next])?
+            assert d.model.plan(0).get(42)?.width == 500.0
+        }
+    }
+}

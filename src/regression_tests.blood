@@ -261,3 +261,18 @@ test "floating the focused window clears its insertion anchor" {
         }
     }
 }
+
+test "reconciliation sorts new IDs and inserts beside focus without resetting swaps" {
+    let l = Layout {}
+    l.sync([80,40], 0, 0.5)
+    assert l.leaves[0].id == 40
+    l.leaves[0].id = 80
+    l.leaves[1].id = 40
+    l.sync([70,40,80,20], 80, 0.5)
+    assert l.leaves[0].id == 80 && l.leaves[1].id == 20
+    assert l.leaves[2].id == 70 && l.leaves[3].id == 40
+    let f = l.frames(screen(), Settings { layout: "dwindle" })
+    assert f.get(80)?.height == 350.0 && f.get(70)?.width == 250.0
+    l.sync([20,40,70,80], 40, 0.5)
+    assert l.leaves[0].id == 80 && l.leaves[3].id == 40
+}

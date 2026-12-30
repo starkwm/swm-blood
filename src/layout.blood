@@ -42,7 +42,7 @@ struct Split {
     reversed: bool = false
 }
 
-// A path names a node in the split tree. Leaves retain insertion order for master and cycling.
+// A path names a node in the split tree. Left-to-right leaf order drives master and cycling.
 struct Leaf { id: u32, path: str }
 struct Layout {
     hidden: Set<u32> = Set.new()
@@ -81,14 +81,20 @@ fn Layout.sync(mut l: Layout, ids: Vec<u32>, focus: u32, ratio: f64) {
         }
         l.branches = move next
     }
+    let index: u64 = 0
+    let known = Set.new<u32>()
+    for i in 0..l.leaves.len() {
+        let _ = known.insert(l.leaves[i].id)
+        if l.leaves[index].id != focus { index = i }
+    }
+    let additions: Vec<u32> = []
     for id in ids {
-        let found = false
-        let index: u64 = 0
-        for i in 0..l.leaves.len() {
-            if l.leaves[i].id == id { found = true }
-            if i == 0 || l.leaves[index].id != focus { index = i }
-        }
-        if found { continue }
+        if known.contains(id) { continue }
+        let _ = known.insert(id)
+        additions.push(id)
+    }
+    additions.sort_by { a, b => a.cmp(b) }
+    for id in additions {
         let path = ""
         if !l.leaves.is_empty() {
             path = l.leaves[index].path.clone()
@@ -97,7 +103,9 @@ fn Layout.sync(mut l: Layout, ids: Vec<u32>, focus: u32, ratio: f64) {
             path.push("1")
         }
         l.leaves.push(Leaf { id, path })
+        index = l.leaves.len() - 1
     }
+    if !additions.is_empty() { l.leaves.sort_by { a, b => a.path.cmp(b.path) } }
 }
 
 priv fn collapse(path: str, parent: str, depth: u64) -> str {

@@ -1,0 +1,210 @@
+namespace swm
+
+@derive(std.Json)
+priv struct ReplayStep {
+    windows: Vec<u32>
+    focus: u32
+    minimized: Vec<u32>
+    frames: Vec<Vec<i64>>
+}
+
+priv fn desktop() -> Manager {
+    let m = fixture()
+    m.windows.clear()
+    m.focus = 0
+    m.spaces[0].settings = Settings { layout: "dwindle", gap: 8 }
+    let _ = m.responsive.insert(11)
+    m
+}
+
+priv fn tile(id: u32, frame: macos.Rect) -> Window {
+    Window { id, pid: 11, app: "Terminal", display: 7, spaces: [10], frame }
+}
+
+// One complete observation. Keep the same model and insertion anchor across steps.
+priv fn Manager.replay(mut m: Manager, move windows: Vec<Window>, focus: u32, down: bool) -> Map<u32, macos.Rect> needs { Bridge, macos.system.Mac } {
+    let previous = std.mem.replace(mut m.windows, move windows)
+    let anchor = m.focus
+    m.finish_scan(previous, focus, down)
+    m.plan(anchor)
+}
+
+test "Swift parity replays dwindle insertion, minimization, restoration and closure" {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, Bridge, macos.system.Mac } {
+            let m = desktop()
+            let steps = std.json.decode<Vec<ReplayStep>>(std.sys.Fs.read_text("tests/fixtures/dwindle.json")?)?
+            assert !steps.is_empty()
+            for step in steps {
+                let windows: Vec<Window> = []
+                for id in step.windows {
+                    let w = tile(id, screen())
+                    w.minimized = step.minimized.contains(id)
+                    windows.push(move w)
+                }
+                let frames = m.replay(move windows, step.focus, false)
+                assert frames.len() == step.frames.len()
+                for f in step.frames {
+                    assert frames.get(f[0].to_u32())? == macos.Rect {
+                        x: f[1].to_f64(), y: f[2].to_f64(), width: f[3].to_f64(), height: f[4].to_f64()
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "replay keeps the original split and float override through native tab switches" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            let m = desktop()
+            let other = tile(43, screen())
+            let _ = m.replay([tile(42, screen()), other.clone()], 42, false)
+            m.edit_layout(m.window(42)?, "split-ratio", ["0.35"])?
+            let before = m.plan(42)
+            let frame = before.get(42)?
+            let next = tile(80, frame)
+            let old = tile(42, frame)
+            let _ = m.replay([old.clone(), other.clone()], 42, false)
+            let changed = m.replay([next.clone(), other.clone()], 80, false)
+            assert changed.get(80)? == frame && changed.get(43)? == before.get(43)?
+            m.manual.insert(80, true)
+            m.recent = 43
+            let overlap = m.replay([old.clone(), next.clone(), other.clone()], 42, false)
+            assert overlap.len() == 1 && overlap.get(43)? == screen()
+            next.visible = false
+            let back = m.replay([next, old, other], 42, false)
+            assert back.len() == 1 && back.get(43)? == screen()
+            assert m.manual.get(42)? && !m.manual.contains(80) && m.recent == 43
+            let _ = m.manual.remove(42)
+            assert m.plan(42).get(42)? == frame
+        }
+    }
+}
+
+test "replay admits coincident siblings after a bounded wait" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            let m = desktop()
+            let _ = m.replay([tile(42, screen())], 42, false)
+            for i in 0..3 {
+                let frames = m.replay([tile(42, screen()), tile(43, screen())], 43, false)
+                assert frames.len() == (if i < 2 { 1 } else { 2 })
+            }
+        }
+    }
+}
+
+test "replay temporarily stacks refused tiles and restores the saved split on a wider display" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            let m = desktop()
+            m.spaces[0].settings.preserve = true
+            let a = tile(42, screen())
+            let b = tile(43, screen())
+            let _ = m.replay([a.clone(), b.clone()], 42, false)
+            m.edit_layout(m.window(42)?, "split-ratio", ["0.4"])?
+            let attempted = m.plan(42)
+            a.frame = attempted.get(42)?
+            b.frame = attempted.get(43)?
+            a.frame.width = 540.0
+            b.frame.width = 620.0
+            let _ = m.replay([a, b], 42, false)
+            m.learn(attempted)
+            let stacked = m.plan(42)
+            assert stacked.get(42)?.width == 1000.0 && stacked.get(42)?.height == 277.0
+            assert stacked.get(43)?.y == 305.0
+            m.displays[0].usable.width = 1408.0
+            let restored = m.plan(42)
+            assert restored.get(42)?.width == 560.0 && restored.get(43)?.x == -432.0
+        }
+    }
+}
+
+test "replay never transfers a float override on uncertain or unrelated observations" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            for scenario in ["drag", "process", "space", "dialog", "moved", "cached", "minimized", "ambiguous"] {
+                let m = desktop()
+                let _ = m.replay([tile(42, screen())], 42, false)
+                m.manual.insert(42, true)
+                let next = tile(80, screen())
+                let windows: Vec<Window> = []
+                if scenario == "process" { next.pid = 12; let _ = m.responsive.insert(12) }
+                if scenario == "space" { next.spaces = [20]; m.displays[0].current = 20 }
+                if scenario == "dialog" { next.dialog = true }
+                if scenario == "moved" { next.frame.y += 50.0 }
+                if scenario == "cached" { next.cached = true }
+                if scenario == "minimized" {
+                    let old = tile(42, screen())
+                    old.minimized = true
+                    old.visible = false
+                    windows.push(move old)
+                }
+                if scenario == "ambiguous" { windows.push(tile(81, screen())) }
+                windows.push(move next)
+                let _ = m.replay(move windows, 80, scenario == "drag")
+                assert !m.manual.contains(80)
+            }
+        }
+    }
+}
+
+test "replay fits a nested split without moving its neighbour or committing a failed fallback" {
+    let l = Layout {}
+    l.sync([1,2,3], 0, 0.5)
+    let settings = Settings { layout: "dwindle", preserve: true, gap: 8 }
+    let area = macos.Rect { x: 0.0, y: 0.0, width: 2008.0, height: 800.0 }
+    let initial = l.frames(area, settings)
+    l.minimum.insert(2, macos.Size { width: 600.0, height: 390.0 })
+    l.minimum.insert(3, macos.Size { width: 600.0, height: 390.0 })
+    l.minimum.insert(1, macos.Size { width: 900.0, height: 700.0 })
+    let fit = l.frames(area, settings)
+    assert fit.get(1)? == initial.get(1)?
+    assert fit.get(2)?.width == 1000.0 && fit.get(3)?.y == 404.0
+    l.minimum.insert(3, macos.Size { width: 600.0, height: 500.0 })
+    let blocked = l.frames(area, settings)
+    assert blocked.get(3)? == initial.get(3)?
+    l.hidden.insert(3)
+    assert l.frames(area, settings).get(2)?.height == 800.0
+}
+
+test "replay keeps a resized split when native tabs exchange visibility on mouse down" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            let m = desktop()
+            let other = tile(43, screen())
+            let hidden = tile(80, screen())
+            hidden.visible = false
+            let _ = m.replay([tile(42, screen()), hidden.clone(), other.clone()], 42, false)
+            m.edit_layout(m.window(42)?, "split-ratio", ["0.4"])?
+            let before = m.plan(42)
+            let old = tile(42, before.get(42)?)
+            let _ = m.replay([old.clone(), hidden, other.clone()], 42, false)
+            old.visible = false
+            let clicked = m.replay([old.clone(), tile(80, old.frame), other.clone()], 80, true)
+            assert clicked.get(80)? == before.get(42)? && clicked.get(43)? == before.get(43)?
+            old.visible = true
+            let inactive = tile(80, old.frame)
+            inactive.visible = false
+            let back = m.replay([old, inactive, other], 42, false)
+            assert back.get(42)? == before.get(42)?
+        }
+    }
+}
+
+test "replay retains both tiles when one minimum consumes the full split after a display change" {
+    let l = Layout {}
+    l.sync([1,2], 0, 0.5)
+    let settings = Settings { layout: "dwindle", preserve: true, gap: 8 }
+    let wide = screen()
+    wide.width = 2008.0
+    l.minimum.insert(1, macos.Size { width: 992.0, height: 0.0 })
+    let initial = l.frames(wide, settings)
+    let narrow = l.frames(screen(), settings)
+    assert narrow.get(1)?.width == 1000.0 && narrow.get(2)?.y == 374.0
+    assert l.frames(wide, settings).get(1)? == initial.get(1)?
+    settings.layout = "master"
+    let master = l.frames(screen(), settings)
+    assert master.get(1)?.width == 496.0 && master.get(2)?.width == 496.0
+}

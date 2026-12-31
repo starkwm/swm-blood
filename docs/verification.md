@@ -6,11 +6,19 @@ The check builds a disposable copy of Swift with a private socket path and a rea
 
 Next, both clients talk to a Blood control socket backed by a simulated desktop. Each runs a reload script that invokes the other client. The check verifies settings, rule replacement on commit and restoration after failure. It also compares live display and Space queries from the two implementations. This comparison excludes Space window lists because the Swift snapshot skips application discovery.
 
+## Replaying desktop changes
+
+Run `blood test -k replay` to exercise the planner without Accessibility or live windows. The shared [dwindle fixture](../tests/fixtures/dwindle.json) lists successive window IDs, the new focus, minimized IDs and expected frames as `[id, x, y, width, height]`. The display starts at (-1000, 20), measures 1000 × 700 points and uses an 8-point gap. Each step inserts beside the previous focus. Keep IDs synthetic and omit titles.
+
+`make parity` runs the same fixture through the Swift tiling model in the disposable checkout. Both models must match every expected frame. Blood-only replays cover native tab changes, ambiguous observations and temporary changes of split direction.
+
+Run `env SWM_LIVE=1 make test` to include the read-only desktop snapshot and display link checks on macOS. These checks do not move windows or send input.
+
 ## Manual desktop checks
 
 Use a test login with Accessibility enabled and two resizable windows. Stop any other window manager first. Run each implementation separately with the same empty configuration. Keep a terminal available to stop the daemon with Ctrl-C.
 
-1. Apply master, monocle and dwindle in turn. Compare window frames after opening, minimizing, restoring and closing a third window. Drag a divider and check that the split survives a focus change.
+1. Apply master, monocle and dwindle in turn. Compare window frames after opening, minimizing, restoring and closing a third window.
 2. Set a gap, asymmetric padding and a per-Space override. Move a window between displays with different resolutions and between Spaces. Confirm membership and position with `swm query windows`.
 3. Compare directional and recent focus, pointer warping, autofocus and autoraise. Check that pointer focus pauses during a drag.
 4. Put a window on another Space before starting the daemon, then wait a few seconds. Confirm `swm query windows` reports `"has-ax-reference": true` for it. Switch to that Space and check that it tiles, moves and takes focus.
@@ -20,3 +28,8 @@ Use a test login with Accessibility enabled and two resizable windows. Stop any 
 8. In a test login, pause a disposable GUI app in a debugger. Leave a second app running. Query windows repeatedly, open a new window in the healthy app and change the layout. Verify the daemon answers and the healthy app retiles. Resume the paused app and verify its windows return to normal without restarting swm.
 
 Record the macOS version, display arrangement and any difference in window IDs, frames, focus or Space membership. Command parity alone cannot verify these desktop effects.
+
+### Blood-specific checks
+
+- Try Ghostty, Terminal and Safari in turn. Tile the app beside a second window in dwindle. Set a distinctive split with `swm window split-ratio 0.4` and switch native tabs with the keyboard. Resize the split, then click back to the first tab. Check the window IDs and frames with `swm query windows`. If the ID changes, the tile should stay put. Repeat with the terminal floating, then tile it again.
+- With `preserve-split` on, tile two apps with minimum widths side by side. Increase left and right padding until the apps can fit only one above the other. Check the gap and restore the original padding. The original split and ratio should return.

@@ -7,9 +7,13 @@ const SETTLE_NS: u64 = 100_000_000
 
 priv fn near(a: f64, b: f64) -> bool { a >= b - 1.0 && a <= b + 1.0 }
 
+fn same_frame(actual: macos.Rect, target: macos.Rect) -> bool {
+    near(actual.x, target.x) && near(actual.y, target.y) &&
+        near(actual.width, target.width) && near(actual.height, target.height)
+}
+
 priv fn verify_frame(phase: u64, actual: macos.Rect, target: macos.Rect) -> u64 {
-    if near(actual.x, target.x) && near(actual.y, target.y) &&
-        near(actual.width, target.width) && near(actual.height, target.height) { return VERIFIED }
+    if same_frame(actual, target) { return VERIFIED }
     phase
 }
 

@@ -1,0 +1,90 @@
+namespace swm
+
+@derive(Copy)
+struct TabChange {
+    outgoing: u32
+    incoming: u32
+    remaining: u32 = 2
+}
+
+priv fn tab_window(w: Window) -> bool {
+    w.has_ax && !w.cached && !w.minimized && !w.fullscreen && !w.dialog &&
+        w.subrole == "AXStandardWindow" && w.movable && w.resizable && w.spaces.len() == 1
+}
+
+// Native tabs may exchange window IDs, sometimes with both listed for a scan.
+// Follow only a unique focused replacement in the same application and tile.
+priv fn Manager.tab_change(m: Manager, previous: [Window], focus: u32, down: bool) -> Option<TabChange> {
+    let change = m.pending_tab ?? TabChange { outgoing: m.focus, incoming: focus }
+    if change.outgoing == 0 || focus == 0 || focus == change.outgoing || focus != change.incoming { return .None }
+    let .Ok(next) = try m.window(focus) else { return .None }
+    if !next.visible || !tab_window(next) || !m.responsive.contains(next.pid) { return .None }
+    // A tab click can switch focus before mouse-up. During a press require
+    // both IDs to exchange visibility, so a drag cannot create a new binding.
+    let was_hidden = false
+    let now_hidden = false
+    let found = false
+    for w in previous {
+        if w.id == focus && m.pending_tab.is_none() && (w.visible || w.minimized || w.fullscreen ||
+            w.pid != next.pid || w.space() != next.space() || w.display != next.display) { return .None }
+        if w.id == focus && !w.visible { was_hidden = true }
+        if w.id != change.outgoing { continue }
+        if !w.visible || !tab_window(w) || w.pid != next.pid || w.bundle != next.bundle ||
+            w.display != next.display || w.space() != next.space() || !same_frame(w.frame, next.frame) { return .None }
+        found = true
+    }
+    if !found { return .None }
+    for w in m.windows {
+        if w.id == change.outgoing {
+            now_hidden = !w.visible
+            // SkyLight can still list the inactive tab after AX drops it.
+            if (w.has_ax && !tab_window(w)) || (!w.has_ax && w.visible) || w.pid != next.pid ||
+                w.spaces != next.spaces || w.display != next.display || !same_frame(w.frame, next.frame) { return .None }
+        } else if w.id != focus && w.visible && w.pid == next.pid && w.display == next.display &&
+            w.space() == next.space() && same_frame(w.frame, next.frame) { return .None }
+    }
+    if down && !(was_hidden && now_hidden) { return .None }
+    .Some(change)
+}
+
+priv fn Manager.rebind_tab(mut m: Manager, change: TabChange) -> bool {
+    let old = change.outgoing
+    let id = change.incoming
+    let .Ok(w) = try m.window(id) else { return false }
+    let .Ok(d) = try m.display(w.display) else { return false }
+    if d.current != w.space() { return false }
+    let .Ok(index) = try m.space_index(d.current) else { return false }
+    let .Some(layout) = m.spaces[index].layouts.lookup(d.id) else { return false }
+    let .Some(i) = layout.leaves.find_index({ leaf => leaf.id == old }) else { return false }
+    if layout.leaves.find_index({ leaf => leaf.id == id }).is_some() { return false }
+    if m.windows.find_index({ item => item.id == old && item.visible }).is_some() {
+        if change.remaining > 0 {
+            m.pending_tab = .Some(TabChange { outgoing: old, incoming: id, remaining: change.remaining - 1 })
+            m.scanning = true
+        }
+        return false
+    }
+    layout.leaves[i].id = id
+    m.spaces[index].layouts.insert(d.id, move layout)
+    // Keep logical overrides, never transfer AX tokens or in-flight writes.
+    if m.manual.remove(old) is .Some(value) { m.manual.insert(id, value) }
+    if m.placed.remove(old) is .Some(value) { m.placed.insert(id, move value) }
+    true
+}
+
+fn Manager.finish_scan(mut m: Manager, previous: [Window], focus: u32, down: bool) {
+    let pending = m.pending_tab
+    let change = m.tab_change(previous, focus, down)
+    m.pending_tab = .None
+    let replaced = if change is .Some(tab) { m.rebind_tab(tab) } else { false }
+    if !replaced && m.pending_tab.is_none() {
+        if focus != m.focus && m.focus != 0 { m.recent = m.focus }
+        else if pending is .Some(tab) { m.recent = tab.outgoing }
+    }
+    m.focus = focus
+    let manual = Map.new<u32, bool>()
+    for w in m.windows {
+        if m.manual.lookup(w.id) is .Some(v) { manual.insert(w.id, v) }
+    }
+    m.manual = move manual
+}

@@ -33,7 +33,7 @@ test "Swift parity over a real control socket isolates a failed request" {
             let .Some(dir) = std.sys.Env.var("SWM_PARITY_DIR") else { return }
             let m = Manager {}
             defer m.discard_reads()
-            m.scan()?
+            let _ = m.scan()?
             std.sys.write_text("$dir/displays.json", m.query("displays", [])?)?
             std.sys.write_text("$dir/spaces.json", m.query("spaces", [])?)?
         }

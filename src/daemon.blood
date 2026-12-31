@@ -58,6 +58,7 @@ fn Daemon.reflow(mut d: Daemon, insertion: u32) needs { std.sys.Stdio, Bridge, N
     if !d.model.rules.is_empty() || !d.model.placed.is_empty() {
         d.model.classify()
         let busy = d.dragging.clone()
+        if d.model.pending_tab is .Some(tab) { let _ = busy.insert(tab.incoming) }
         for entry in d.pending {
             if entry.transfer.window is .Some(w) { let _ = busy.insert(w.id) }
         }
@@ -94,7 +95,7 @@ fn Daemon.refresh(mut d: Daemon) needs {
     }
     let active = d.model.active
     let display = d.model.current_display()
-    d.model.scan()?
+    let _ = d.model.scan()?
     if d.model.level == "debug" {
         if active != d.model.active { d.model.log("debug", "space changed $active -> ${d.model.active}") }
         if display != d.model.current_display() { d.model.log("debug", "display changed $display -> ${d.model.current_display()}") }

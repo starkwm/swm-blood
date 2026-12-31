@@ -152,7 +152,7 @@ fn ReadJob.result(job: ReadJob) -> Option<Probe> needs { Native, macos.system.Ma
     .Some(move p)
 }
 
-fn Manager.read_apps(mut m: Manager, apps: Vec<macos.apps.App>, candidates: Map<i32, Set<u32>>, visible: Set<u32>, front: i32) -> u32 needs { Native, macos.system.Mac, skylight.spaces.Spaces } {
+fn Manager.read_apps(mut m: Manager, apps: Vec<macos.apps.App>, candidates: Map<i32, Set<u32>>, visible: Set<u32>, front: i32) -> (u32, Vec<Window>) needs { Native, macos.system.Mac, skylight.spaces.Spaces } {
     let active = Map.new<i32, macos.apps.App>()
     let fresh = Set.new<i32>()
     for app in apps {
@@ -222,7 +222,7 @@ fn Manager.read_apps(mut m: Manager, apps: Vec<macos.apps.App>, candidates: Map<
     }
     m.reads = move pending
     m.scans = move scans
-    focus
+    (focus, move previous)
 }
 
 // A late read owns its context until the dispatch callback returns, even at shutdown.

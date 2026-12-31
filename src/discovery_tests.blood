@@ -56,7 +56,8 @@ test "a stalled application cannot block a healthy snapshot and can recover" {
                 assert d.model.focus == 84 && d.model.reads.contains(slow.pid)
                 assert !d.model.responsive.contains(slow.pid) && d.model.responsive.contains(fast.pid)
             }
-            assert d.model.read_apps([slow.clone()], Map.new(), Set.new(), slow.pid) == 42
+            let (focus, _) = d.model.read_apps([slow.clone()], Map.new(), Set.new(), slow.pid)
+            assert focus == 42
             assert d.model.reads.is_empty() && d.model.window(42)?.pid == slow.pid
         }
     }
@@ -67,7 +68,7 @@ test "a late snapshot from a departed application cannot resurrect its windows" 
         let m = fixture()
         let app = macos.apps.App { pid: 11, name: "Finder" }
         m.reads.insert(11, completed(app, 42))
-        let focus = m.read_apps([], Map.new(), Set.new(), 11)
+        let (focus, _) = m.read_apps([], Map.new(), Set.new(), 11)
         assert focus == 0 && m.windows.is_empty() && m.reads.is_empty()
     }
 }

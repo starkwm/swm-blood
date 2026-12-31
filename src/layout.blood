@@ -113,6 +113,25 @@ priv fn collapse(path: str, parent: str, depth: u64) -> str {
 }
 
 fn Layout.frames(mut l: Layout, screen: macos.Rect, s: Settings) -> Map<u32, macos.Rect> {
+    let preferred = l.project(screen, s)
+    if s.layout != "dwindle" || l.minimum.is_empty() || l.fits(preferred) { return preferred }
+    let shown = l.clone()
+    let _ = shown.required("", s.inset(screen), s.gap.to_f64(), true)
+    let alternative = shown.project(screen, s)
+    if shown.fits(alternative) { alternative } else { preferred }
+}
+
+priv fn Layout.fits(l: Layout, frames: Map<u32, macos.Rect>) -> bool {
+    for leaf in l.leaves {
+        if l.hidden.contains(leaf.id) { continue }
+        let .Some(r) = frames.lookup(leaf.id) else { return false }
+        let size = l.minimum.get(leaf.id) ?? ZERO_SIZE
+        if r.width < size.width || r.height < size.height { return false }
+    }
+    true
+}
+
+priv fn Layout.project(mut l: Layout, screen: macos.Rect, s: Settings) -> Map<u32, macos.Rect> {
     let result = Map.new<u32, macos.Rect>()
     let visible: Vec<Leaf> = []
     for leaf in l.leaves { if !l.hidden.contains(leaf.id) { visible.push(leaf.clone()) } }
@@ -125,7 +144,7 @@ fn Layout.frames(mut l: Layout, screen: macos.Rect, s: Settings) -> Map<u32, mac
     let minima: Vec<f64> = []
     let stack_min = 0.0
     for i in 1..n {
-        let size = l.minimum.get(visible[i].id) ?? ZERO_SIZE
+        let size = l.minimum_size(visible[i].id)
         stack_min = std.num.max(stack_min, length(size, master_vertical))
         minima.push(length(size, !master_vertical))
     }
@@ -139,7 +158,7 @@ fn Layout.frames(mut l: Layout, screen: macos.Rect, s: Settings) -> Map<u32, mac
             let vertical = s.placement == "left" || s.placement == "right"
             let first = s.placement == "left" || s.placement == "top"
             let ratio = if first { s.master } else { 1.0 - s.master }
-            let main = length(l.minimum.get(visible[0].id) ?? ZERO_SIZE, vertical)
+            let main = length(l.minimum_size(visible[0].id), vertical)
             r = partition(r, vertical, ratio, gap, (i == 0) == first, if first { main } else { stack_min }, if first { stack_min } else { main })
             if i > 0 {
                 let size = lengths[i - 1]
@@ -162,8 +181,8 @@ fn Layout.frames(mut l: Layout, screen: macos.Rect, s: Settings) -> Map<u32, mac
                     split.vertical = .Some(vertical)
                     l.branches.insert(path.clone(), split)
                 }
-                let a = length(l.required("${path}0", partition(r, vertical, split.ratio, gap, !split.reversed, 0.0, 0.0), gap), vertical)
-                let b = length(l.required("${path}1", partition(r, vertical, split.ratio, gap, split.reversed, 0.0, 0.0), gap), vertical)
+                let a = length(l.required("${path}0", partition(r, vertical, split.ratio, gap, !split.reversed, 0.0, 0.0), gap, false), vertical)
+                let b = length(l.required("${path}1", partition(r, vertical, split.ratio, gap, split.reversed, 0.0, 0.0), gap, false), vertical)
                 r = partition(r, vertical, split.ratio, gap, (leaf.path.byte(j) == '0') != split.reversed, if split.reversed { b } else { a }, if split.reversed { a } else { b })
                 if !r.is_valid() { return Map.new() }
             }

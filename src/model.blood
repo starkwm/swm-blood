@@ -69,6 +69,7 @@ struct Manager {
     windows: Vec<Window> = []
     placed: Map<u32, Placement> = Map.new()
     manual: Map<u32, bool> = Map.new()
+    pending_tab: Option<TabChange> = .None
     focus: u32 = 0
     recent: u32 = 0
     active: u64 = 0
@@ -170,6 +171,10 @@ fn Manager.classify(mut m: Manager) needs { Bridge, macos.system.Mac } {
             }
         }
         if desktops != 1 || !resolved { w.desktop = 0 }
+        if m.pending_tab is .Some(tab) && tab.incoming == w.id {
+            w.reason = "pending"
+            continue
+        }
         w.reason = reason(w, desktops, fullscreen, m.manual.lookup(w.id), management(m.rules, w), settings)
     }
 }

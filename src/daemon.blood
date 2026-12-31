@@ -14,7 +14,9 @@ struct Daemon {
     submitted: Option<Transfer> = .None
     model: Manager = Manager {}
     reload: Option<Reload> = .None
-    dragging: Set<u32> = Set.new()
+    deferred_drop: Option<Drop> = .None
+    monitor: PointerMonitor = PointerMonitor {}
+    dragging: Map<u32, Window> = Map.new()
     refused: Map<u32, macos.Rect> = Map.new()
 }
 
@@ -57,7 +59,8 @@ fn Daemon.transaction(mut d: Daemon, args: Vec<str>) -> str needs { macos.system
 fn Daemon.reflow(mut d: Daemon, insertion: u32) needs { std.sys.Stdio, Bridge, Native, macos.system.Mac } {
     if !d.model.rules.is_empty() || !d.model.placed.is_empty() {
         d.model.classify()
-        let busy = d.dragging.clone()
+        let busy = Set.new<u32>()
+        for id in d.dragging.keys_view() { let _ = busy.insert(id) }
         if d.model.pending_tab is .Some(tab) { let _ = busy.insert(tab.incoming) }
         for entry in d.pending {
             if entry.transfer.window is .Some(w) { let _ = busy.insert(w.id) }
@@ -89,28 +92,17 @@ fn Daemon.refresh(mut d: Daemon) needs {
 } fails { Error } {
     let previous = d.model.focus
     let down = Native.pressed(0, 0) != 0
-    let before = Map.new<u32, macos.Rect>()
-    if down {
-        for w in d.model.windows { before.insert(w.id, w.frame) }
-    }
     let active = d.model.active
     let display = d.model.current_display()
-    let _ = d.model.scan()?
+    let before = d.model.scan()?
     if d.model.level == "debug" {
         if active != d.model.active { d.model.log("debug", "space changed $active -> ${d.model.active}") }
         if display != d.model.current_display() { d.model.log("debug", "display changed $display -> ${d.model.current_display()}") }
         if previous != d.model.focus { d.model.log("debug", "window focus changed $previous -> ${d.model.focus}") }
     }
-    if !down { d.dragging.clear() }
-    else {
-        for w in d.model.windows {
-            if before.lookup(w.id) is .Some(old) && old != w.frame {
-                let _ = d.dragging.insert(w.id)
-                d.model.cancel_animation(w.id)
-            }
-        }
-    }
-    for id in d.dragging.items_view() { let _ = d.refused.remove(id) }
+    let drop: Option<Drop> = if down { .None } else { d.monitor.take_drop() }
+    if !down && d.monitor.state == 0 && d.deferred_drop.is_none() && !d.dragging.is_empty() { drop = .Some(Drop { end: cursor() }) }
+    d.track_drag(before, down, drop)
     d.model.learn(d.refused)
     d.reflow(previous)
 }
@@ -295,8 +287,7 @@ fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
     let fallback: u64 = if stream { 3_000_000_000 } else { 300_000_000 }
     let links = Links {}
     defer links.stop(l)
-    let monitor = PointerMonitor {}
-    defer monitor.stop()
+    defer d.monitor.stop()
     let queued = false
     if stream { subscribe_windows(d.model) }
     macos.loop.MainLoop.after(l, 1, if d.model.scanning { 100_000_000 } else { fallback })
@@ -304,12 +295,12 @@ fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
         if (std.sys.Signals.try_recv(signals) ?? .None).is_some() { break }
         if !d.model.workers.is_empty() { d.model.reap(false) }
         d.poll(socket, 0)?
-        if d.model.motion.follow == "off" && monitor.attempted { monitor.stop() }
+        d.monitor.watch(d.model)
         let times = links.update(l, d.model)
         if !d.model.animations.is_empty() || d.model.motion.follow != "off" {
             if !d.model.animations.is_empty() { d.model.tick(times) }
-            if Native.pressed(0, 0) == 0 {
-                if d.model.motion.follow != "off" && monitor.changed() { d.model.follow_pointer() }
+            if Native.pressed(0, 0) == 0 && !d.monitor.released() && d.dragging.is_empty() {
+                if d.model.motion.follow != "off" && d.monitor.changed() { d.model.follow_pointer() }
             }
         }
         if !d.model.rule_moves.is_empty() && !queued {
@@ -340,7 +331,7 @@ fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
             }
             _ => false
         }
-        if dirty && !queued {
+        if (dirty || d.monitor.released()) && !queued {
             queued = true
             macos.loop.MainLoop.after(l, 2, 16_000_000)
         }

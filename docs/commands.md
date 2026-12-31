@@ -51,7 +51,7 @@ swm display focus prev
 swm space activate 2
 ```
 
-Focus by ID, recent, master, next, prev, left, right, up or down. Warp moves the pointer. Minimize and unminimize accept a window ID or recent. Display focus accepts an index, first, last, next, prev, recent, mouse or a direction.
+Focus by ID, recent, master, next, prev, left, right, up or down. When several tiles share the nearest edge, directional focus prefers the window you just left. For example, move left from the bottom of a stack to the master, then right to return to the same tile. Directional swaps and pointer warps still use geometry alone. Warp moves the pointer. Minimize and unminimize accept a window ID or recent. Display focus accepts an index, first, last, next, prev, recent, mouse or a direction.
 
 Move, resize, grid and tiling commands default to the focused window. Use `--window ID` or `--window recent` for another window. Coordinate moves, resizes and grids require a floating window. Grid arguments are columns, rows, zero-based x and y, then width and height in cells. Display and Space transfers accept an index, next or prev. Activation requires normal desktop Spaces on the target display.
 
@@ -66,6 +66,16 @@ swm window toggle-split
 ```
 
 Cycle swaps use the focused tiled window. Split commands affect the nearest dwindle split. Enable preserve-split before toggling its direction.
+
+## Mouse controls
+
+In master and dwindle, use the normal macOS title bar and resize handles. Release the mouse to apply the change.
+
+- Drag a tile's title bar and release the pointer over another visible tile on the same display and Space to swap their positions. Dropping in a gap or over a floating window leaves the layout unchanged.
+- In dwindle, resize a window along a shared edge to adjust that split. Drag a corner to adjust two splits at once.
+- In master, resize either side of the main divider to change the current Space's master ratio. The stack still divides its remaining space automatically.
+
+Ratios stay between 0.1 and 0.9. Window minimum sizes can limit how far a divider moves. If the listen-only event tap is unavailable, the daemon detects drags during desktop scans and may miss short gestures.
 
 ## Rules
 

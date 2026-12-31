@@ -1,0 +1,177 @@
+namespace swm
+
+@derive(Copy)
+struct Drop {
+    start: Option<macos.Point> = .None
+    end: macos.Point
+}
+
+priv fn moved_edge(a: f64, b: f64) -> bool { a > b + 2.0 || b > a + 2.0 }
+
+priv fn along(r: macos.Rect, vertical: bool, end: bool) -> f64 {
+    if vertical { if end { r.max_x() } else { r.x } }
+    else { if end { r.max_y() } else { r.y } }
+}
+
+// The ratio counts the usable span before the gap, even on a reversed split.
+// Ignore outer edges and the unchanged axis of a one-dimensional resize.
+priv fn dragged_ratio(first: macos.Rect, second: macos.Rect, vertical: bool, before: macos.Rect, after: macos.Rect) -> Option<f64> {
+    let left = along(first, vertical, true)
+    let right = along(second, vertical, false)
+    let start = along(first, vertical, false)
+    let span = left - start + along(second, vertical, true) - right
+    if span <= 0.0 || !moved_edge(length(before.size(), vertical), length(after.size(), vertical)) { return .None }
+    let cut = left
+    if along(before, vertical, true) == left {
+        cut = along(after, vertical, true)
+    } else if along(before, vertical, false) == right {
+        cut = along(after, vertical, false) - (right - left)
+    } else { return .None }
+    if !moved_edge(cut, left) { return .None }
+    .Some(std.num.clamp((cut - start) / span, 0.1, 0.9))
+}
+
+// Derive the actual bounds from the projection. This also handles collapsed
+// hidden subtrees and temporary direction changes for minimum window sizes.
+priv fn Layout.region(l: Layout, path: str, frames: Map<u32, macos.Rect>) -> Option<macos.Rect> {
+    let result: Option<macos.Rect> = .None
+    for leaf in l.leaves {
+        if !leaf.path.starts_with(path) { continue }
+        let .Some(r) = frames.lookup(leaf.id) else { continue }
+        if result is .Some(b) {
+            let x = std.num.min(r.x, b.x)
+            let y = std.num.min(r.y, b.y)
+            result = .Some(macos.Rect { x, y, width: std.num.max(r.max_x(), b.max_x()) - x, height: std.num.max(r.max_y(), b.max_y()) - y })
+        } else { result = .Some(r) }
+    }
+    result
+}
+
+priv fn Layout.resize_tile(mut l: Layout, id: u32, before: macos.Rect, after: macos.Rect, frames: Map<u32, macos.Rect>) {
+    let .Some(i) = l.leaves.find_index({ leaf => leaf.id == id }) else { return }
+    let path = l.leaves[i].path.clone()
+    for j in 0..path.len() {
+        let parent = path[0..j].clone()
+        let .Some(split) = l.branches.lookup(parent) else { continue }
+        let .Some(a) = l.region("${parent}0", frames) else { continue }
+        let .Some(b) = l.region("${parent}1", frames) else { continue }
+        let first = if split.reversed { b } else { a }
+        let second = if split.reversed { a } else { b }
+        let vertical = first.max_x() <= second.x
+        if dragged_ratio(first, second, vertical, before, after) is .Some(value) {
+            split.ratio = value
+            l.branches.insert(parent, split)
+        }
+    }
+}
+
+priv fn Settings.resize_master(mut s: Settings, l: Layout, before: macos.Rect, after: macos.Rect, frames: Map<u32, macos.Rect>) {
+    let vertical = s.placement == "left" || s.placement == "right"
+    let leading = s.placement == "left" || s.placement == "top"
+    let master: Option<macos.Rect> = .None
+    for leaf in l.leaves {
+        let .Some(stack) = frames.lookup(leaf.id) else { continue }
+        let .Some(main) = master else { master = .Some(stack); continue }
+        let first = if leading { main } else { stack }
+        let second = if leading { stack } else { main }
+        if dragged_ratio(first, second, vertical, before, after) is .Some(value) {
+            s.master = if leading { value } else { std.num.clamp(1.0 - value, 0.1, 0.9) }
+        }
+        return
+    }
+}
+
+priv fn eligible_tile(w: Window) -> bool {
+    w.visible && !w.cached && w.has_ax && !w.minimized && !w.fullscreen && w.reason.is_empty() && w.desktop != 0
+}
+
+// macOS resize handles extend slightly outside the window.
+priv fn near_window(r: macos.Rect, p: macos.Point) -> bool {
+    p.x >= r.x - 10.0 && p.x <= r.max_x() + 10.0 && p.y >= r.y - 10.0 && p.y <= r.max_y() + 10.0
+}
+
+fn Manager.drop_tile(mut m: Manager, old: Window, drop: Drop) needs { Bridge, macos.system.Mac } {
+    if !eligible_tile(old) { return }
+    if drop.start is .Some(p) && !near_window(old.frame, p) { return }
+    let frames = m.plan(m.focus)
+    let .Ok(w) = try m.window(old.id) else { return }
+    if !eligible_tile(w) || w.pid != old.pid || w.display != old.display || w.desktop != old.desktop { return }
+    let .Some(before) = frames.lookup(w.id) else { return }
+    if !same_frame(before, old.frame) || same_frame(before, w.frame) { return }
+    let .Ok(index) = try m.space_index(w.desktop) else { return }
+    let .Some(layout) = m.spaces[index].layouts.lookup(w.display) else { return }
+    let mode = m.spaces[index].settings.layout.clone()
+    if mode != "master" && mode != "dwindle" { return }
+    if moved_edge(before.width, w.frame.width) || moved_edge(before.height, w.frame.height) {
+        if mode == "master" { m.spaces[index].settings.resize_master(layout, before, w.frame, frames) }
+        else { layout.resize_tile(w.id, before, w.frame, frames) }
+    } else {
+        if !moved_edge(before.x, w.frame.x) && !moved_edge(before.y, w.frame.y) { return }
+        for other in m.windows {
+            if other.id == w.id || !other.visible || other.minimized || !contains_point(other.frame, drop.end) { continue }
+            if !eligible_tile(other) || other.display != w.display || other.desktop != w.desktop { return }
+            let .Some(target) = frames.lookup(other.id) else { return }
+            if !contains_point(target, drop.end) { return }
+            layout.swap_tiles(w.id, other.id)
+            break
+        }
+    }
+    m.spaces[index].layouts.insert(w.display, move layout)
+}
+
+fn Manager.tiling_visible(m: Manager) -> bool {
+    for d in m.displays {
+        for s in m.spaces {
+            if s.id == d.current && (s.settings.layout == "master" || s.settings.layout == "dwindle") { return true }
+        }
+    }
+    false
+}
+
+fn Daemon.track_drag(mut d: Daemon, previous: [Window], down: bool, drop: Option<Drop>) needs { Native, Bridge, macos.system.Mac } {
+    let pending = std.mem.replace(mut d.deferred_drop, .None)
+    if pending.is_some() && (down || drop.is_some()) { d.dragging.clear() }
+    if down || drop.is_some() {
+        let fast = d.dragging.is_empty()
+        let indices = Map.new<u32, u64>()
+        for i in 0..previous.len { indices.insert(previous[i].id, i) }
+        for w in d.model.windows {
+            if !w.has_ax || d.dragging.contains(w.id) { continue }
+            let .Some(i) = indices.lookup(w.id) else { continue }
+            if w.pid != previous[i].pid { continue }
+            if w.cached {
+                // A fast drag may have no fresh sample until after mouse-up.
+                let .Some(release) = drop else { continue }
+                let .Some(p) = release.start else { continue }
+                if !fast || !eligible_tile(previous[i]) || !near_window(previous[i].frame, p) { continue }
+            } else if w.frame == previous[i].frame { continue }
+            d.dragging.insert(w.id, previous[i].clone())
+        }
+    }
+    // A user's resize is not evidence of an application's minimum size.
+    for id in d.dragging.keys_view() {
+        d.model.cancel_animation(id)
+        let _ = d.refused.remove(id)
+    }
+    if down { return }
+    let dragging = std.mem.replace(mut d.dragging, Map.new())
+    let .Some(release) = (if drop.is_some() { drop } else { pending }) else { return }
+    // A shared resize handle can touch two cached windows. Wait for the
+    // bounded discovery retry and only act if one frame actually changed.
+    let source: Option<Window> = .None
+    for id in dragging.keys_view() {
+        let .Some(old) = dragging.lookup(id) else { continue }
+        let .Ok(w) = try d.model.window(id) else { return }
+        if w.pid != old.pid { return }
+        if w.cached {
+            d.deferred_drop = .Some(release)
+            d.dragging = dragging.clone()
+            d.model.scanning = true
+            return
+        }
+        if same_frame(old.frame, w.frame) { continue }
+        if source.is_some() { return }
+        source = .Some(move old)
+    }
+    if source is .Some(old) { d.model.drop_tile(old, release) }
+}

@@ -110,7 +110,21 @@ priv fn Manager.floating_neighbour(m: Manager, w: Window, direction: str) -> Win
     m.window(nearest(w.frame, direction, candidates)?)?
 }
 
-fn Manager.neighbour(m: Manager, w: Window, target: str, tiled_only: bool) -> Window fails { Error } {
+// Directional focus may return to the last tile along a shared edge.
+// Pointer warps and swaps always use the geometric neighbour.
+priv fn edge_distance(r: macos.Rect, other: macos.Rect, direction: str) -> Option<f64> {
+    if direction == "left" || direction == "right" {
+        if r.y >= other.max_y() || other.y >= r.max_y() { return .None }
+        return .Some(if direction == "right" { other.x - r.max_x() } else { r.x - other.max_x() })
+    }
+    if r.x >= other.max_x() || other.x >= r.max_x() { return .None }
+    .Some(if direction == "down" { other.y - r.max_y() } else { r.y - other.max_y() })
+}
+
+@derive(Copy, Eq)
+enum Navigation { Tiled, Focus, Warp }
+
+fn Manager.neighbour(m: Manager, w: Window, target: str, mode: Navigation) -> Window fails { Error } {
     let candidates: Vec<Candidate> = []
     let ids: Vec<u32> = []
     let i = m.space_index(w.space())?
@@ -122,11 +136,26 @@ fn Manager.neighbour(m: Manager, w: Window, target: str, tiled_only: bool) -> Wi
     }
     for other in m.windows {
         if !other.visible || other.minimized { continue }
-        if tiled_only && !ids.contains(other.id) { continue }
+        if mode == .Tiled && !ids.contains(other.id) { continue }
         candidates.push(Candidate { id: other.id, frame: other.frame })
     }
     if target == "next" || target == "prev" { return m.cycled(w.id, target, false)? }
-    m.window(nearest(w.frame, target, candidates)?)?
+    let best = nearest(w.frame, target, candidates)?
+    if mode == .Focus && w.reason.is_empty() && ids.contains(best) {
+        let adjacent: Vec<Candidate> = []
+        let gap = std.f64.MAX
+        for other in m.windows {
+            if !ids.contains(other.id) || !other.visible || other.cached || !other.reason.is_empty() ||
+                other.display != w.display || other.desktop != w.desktop { continue }
+            let .Some(distance) = edge_distance(w.frame, other.frame, target) else { continue }
+            if distance < 0.0 || distance > gap { continue }
+            if distance < gap { adjacent.clear(); gap = distance }
+            adjacent.push(Candidate { id: other.id, frame: other.frame })
+        }
+        for c in adjacent { if c.id == m.recent { return m.window(c.id)? } }
+        if !adjacent.is_empty() { return m.window(nearest(w.frame, target, adjacent)?)? }
+    }
+    m.window(best)?
 }
 
 priv fn layout_error(id: u32, action: str, args: Vec<str>) -> Error {
@@ -150,11 +179,8 @@ fn Manager.edit_layout(mut m: Manager, w: Window, action: str, args: Vec<str>) f
     if !w.reason.is_empty() { fail layout_error(w.id, action, args) }
     if action == "swap" {
         if args.len() != 1 { fail invalid() }
-        let other = try { m.neighbour(w, args[0], true)? } catch { _ => fail layout_error(w.id, action, args) }
-        for leaf in mut l.leaves {
-            if leaf.id == w.id { leaf.id = other.id }
-            else if leaf.id == other.id { leaf.id = w.id }
-        }
+        let other = try { m.neighbour(w, args[0], .Tiled)? } catch { _ => fail layout_error(w.id, action, args) }
+        l.swap_tiles(w.id, other.id)
     } else {
         if s.layout != "dwindle" { fail layout_error(w.id, action, args) }
         let .Some(path) = l.visible_parent(w.id) else { fail layout_error(w.id, action, args) }
@@ -274,7 +300,7 @@ fn Manager.command(mut m: Manager, action: str, move args: Vec<str>) needs { std
         if action == "focus" && args.contains("master") {
             let selected = m.select(take_option(mut args, "--window")? ?? "")?
             if args.len() != 1 { fail invalid() }
-            m.focus_window(m.neighbour(selected, "master", true)?)?
+            m.focus_window(m.neighbour(selected, "master", .Tiled)?)?
             return
         }
         if args.len() > 1 || (args.is_empty() && (action == "focus" || action == "unminimize")) { fail invalid() }
@@ -288,7 +314,7 @@ fn Manager.command(mut m: Manager, action: str, move args: Vec<str>) needs { std
                 if hit_test(p) is .Some(hit) && (try m.window(hit.id)) is .Ok(_) { start = hit.id }
             }
             let origin = if start == m.focus { m.select("")? } else { m.window(start)? }
-            try { m.neighbour(origin, target, false)? } catch {
+            try { m.neighbour(origin, target, if action == "focus" { .Focus } else { .Warp })? } catch {
                 _ => fail .Message(if action == "focus" { "window has no focusable neighbour in direction: $target" }
                     else { "window has no available neighbour in direction: $target" })
             }

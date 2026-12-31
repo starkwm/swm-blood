@@ -67,19 +67,56 @@ fn focus_hit(hit: Hit, previous: u32) -> bool needs { std.Unsafe, Focus, macos.s
         Focus.post(post, mut psn, record(hit.id, 2, 0)) == 0
 }
 
-// The listen-only tap runs on the main run loop. A single bit distinguishes
-// physical movement from cursor warps, which must not trigger focus.
+// The tap runs on the main loop. Retain just the two endpoints so a fast
+// drag can finish between scans and the cursor can move after release.
+priv fn clear_drag(state: u64) needs { macos.system.Mac } {
+    for index in [3u64, 5] {
+        let event = macos.system.word(state, index)
+        if event != 0 { macos.system.Mac.release(event) }
+        macos.system.set_word(state, index, 0)
+    }
+    macos.system.set_word(state, 4, 0)
+}
+
 @c_fn("swm_pointer_moved")
 priv fn moved(_proxy: u64, kind: u32, event: u64, state: u64) -> u64 needs { macos.system.Mac } {
-    if kind == 5 { macos.system.set_word(state, 0, 1) }
-    else { macos.system.Mac.tap_enable(macos.system.word(state, 1), true) }
+    match kind {
+        1 => {
+            clear_drag(state)
+            macos.system.set_word(state, 3, macos.system.Mac.retain(event))
+        }
+        6 => macos.system.set_word(state, 4, 1)
+        2 => {
+            if macos.system.word(state, 3) != 0 && macos.system.word(state, 4) != 0 && macos.system.word(state, 5) == 0 {
+                macos.system.set_word(state, 5, macos.system.Mac.retain(event))
+            } else { clear_drag(state) }
+        }
+        5 => macos.system.set_word(state, 0, 1)
+        _ => {
+            clear_drag(state)
+            macos.system.Mac.tap_enable(macos.system.word(state, 1), true)
+        }
+    }
     event
 }
 
-struct PointerMonitor { state: u64 = 0, attempted: bool = false }
+@derive(Copy)
+struct PointerMonitor { state: u64 = 0, mask: u64 = 0 }
+
+fn PointerMonitor.released(monitor: PointerMonitor) -> bool needs { macos.system.Mac } {
+    monitor.state != 0 && macos.system.word(monitor.state, 5) != 0
+}
+
+fn PointerMonitor.take_drop(monitor: PointerMonitor) -> Option<Drop> needs { Native, macos.system.Mac } {
+    if !monitor.released() { return .None }
+    defer clear_drag(monitor.state)
+    let start = Native.location(macos.system.word(monitor.state, 3))
+    let end = Native.location(macos.system.word(monitor.state, 5))
+    .Some(Drop { start: .Some(macos.Point { x: start.x, y: start.y }), end: macos.Point { x: end.x, y: end.y } })
+}
 
 fn PointerMonitor.stop(mut monitor: PointerMonitor) needs { macos.system.Mac } {
-    monitor.attempted = false
+    monitor.mask = 0
     if monitor.state == 0 { return }
     let port = macos.system.word(monitor.state, 1)
     let source = macos.system.word(monitor.state, 2)
@@ -88,30 +125,37 @@ fn PointerMonitor.stop(mut monitor: PointerMonitor) needs { macos.system.Mac } {
     macos.system.Mac.port_invalidate(port)
     macos.system.Mac.release(source)
     macos.system.Mac.release(port)
+    clear_drag(monitor.state)
     macos.system.Mac.free(monitor.state)
     monitor.state = 0
 }
 
-fn PointerMonitor.changed(mut monitor: PointerMonitor) -> bool needs { Native, macos.system.Mac } {
-    if !monitor.attempted {
-        monitor.attempted = true
-        let state = macos.system.words(3)
-        if state == 0 { return true }
-        let port = macos.system.Mac.tap_create(1, 0, 1, 32, Native.pointer_callback(), state)
-        if port == 0 { macos.system.Mac.free(state); return true }
-        let source = macos.system.Mac.tap_source(0, port, 0)
-        if source == 0 {
-            macos.system.Mac.port_invalidate(port)
-            macos.system.Mac.release(port)
-            macos.system.Mac.free(state)
-            return true
-        }
-        macos.system.set_word(state, 1, port)
-        macos.system.set_word(state, 2, source)
-        macos.system.Mac.loop_add(macos.system.Mac.main_loop(), source, macos.system.default_mode())
-        macos.system.Mac.tap_enable(port, true)
-        monitor.state = state
+fn PointerMonitor.watch(mut monitor: PointerMonitor, model: Manager) needs { Native, macos.system.Mac } {
+    // Mouse moved (5), left down (1), up (2) and dragged (6).
+    let mask: u64 = (if model.motion.follow != "off" { 32 } else { 0 }) + (if model.tiling_visible() { 70 } else { 0 })
+    if monitor.mask == mask { return }
+    monitor.stop()
+    if mask == 0 { return }
+    monitor.mask = mask
+    let state = macos.system.words(6)
+    if state == 0 { return }
+    let port = macos.system.Mac.tap_create(1, 0, 1, mask, Native.pointer_callback(), state)
+    if port == 0 { macos.system.Mac.free(state); return }
+    let source = macos.system.Mac.tap_source(0, port, 0)
+    if source == 0 {
+        macos.system.Mac.port_invalidate(port)
+        macos.system.Mac.release(port)
+        macos.system.Mac.free(state)
+        return
     }
+    macos.system.set_word(state, 1, port)
+    macos.system.set_word(state, 2, source)
+    macos.system.Mac.loop_add(macos.system.Mac.main_loop(), source, macos.system.default_mode())
+    macos.system.Mac.tap_enable(port, true)
+    monitor.state = state
+}
+
+fn PointerMonitor.changed(monitor: PointerMonitor) -> bool needs { macos.system.Mac } {
     if monitor.state == 0 { return true }
     if macos.system.word(monitor.state, 0) == 0 { return false }
     macos.system.set_word(monitor.state, 0, 0)

@@ -15,6 +15,14 @@ swm query space
 
 Singular queries default to the focused object and accept an optional one-based display or Space index, or a window ID. An explicit window ID of `0` returns `null`. Omit the ID to query the focused window. Plural queries accept one of `--display INDEX`, `--space INDEX` or `--window ID`. Selecting a single object returns JSON null if missing. An empty collection returns an empty array. Use indexes for commands even when the JSON includes native IDs.
 
+## Arrangement diagnostics
+
+Run `swm doctor` with the Blood daemon running. It reads the last successful desktop scan without triggering another scan or moving any windows. The report includes the scan age, visible and tiled counts, windows outside tiling and the 16 most recent changes. The history stays in memory, omits window titles and resets when the daemon stops.
+
+A problem must persist across scans for at least three seconds. The report flags missing Accessibility references, unresolved Spaces, missing tiles, frame mismatches and unexpected overlap. It ignores intentional monocle overlap and skips frame checks during drags, animation and pending writes.
+
+For a frame mismatch, compare the expected and observed sizes. A larger observed size may indicate an application minimum. Use `swm query window ID` to inspect that window. The window IDs work directly in commands. Display and Space IDs in the history are native IDs, so look up their indexes before using them in commands.
+
 ## Settings
 
 Omit a setting's value to print it. Global changes replace that setting on existing Spaces and set the default for new ones. Add `--space current` or `--space INDEX` to limit a change or read to one Space.
@@ -26,11 +34,24 @@ Omit a setting's value to print it. Global changes replace that setting on exist
 | master-ratio, split-ratio | 0.1 to 0.9 |
 | preserve-split | on, off |
 | gap | points |
+| single-window-max-width, single-window-max-height | points, 0 disables the limit |
 | padding | points and/or --top, --bottom, --left, --right with a value each |
 
 Signed values adjust the previous value. For example, `swm config gap +2` increases the gap and `swm config padding 8 --left +4` adds four to the previous left inset while setting the other three to eight.
 
 Three settings are global only. `focus-follows-mouse` accepts off, autofocus or autoraise. `animation-duration` accepts 0 to 1 second. `animation-easing` accepts linear, ease-out-quad, ease-out-cubic, ease-out-circ or ease-in-out-quad. Reduce Motion disables new animations.
+
+### Centring a lone tile
+
+With the Blood client and daemon, set either or both limits. Each defaults to zero.
+
+```fish
+swm config single-window-max-width 1600
+swm config single-window-max-height --space current 1200
+swm config single-window-max-width --space current
+```
+
+Master, dwindle and monocle centre a single visible tile inside the padded display. Each unrestricted axis fills the available space. A learned application minimum can raise the limit up to the available size. Floating and minimized windows do not count. A second tile restores the usual layout without changing the saved splits.
 
 ## Windows and displays
 
@@ -93,4 +114,4 @@ Filters are app and title regular expressions and exact bundle-id matches. Use `
 
 Swift and Blood use version 2 newline-delimited JSON on the per-user Unix socket. The daemon holds a POSIX record lock for its lifetime. Stop the existing daemon before switching implementations. Both clients can issue commands to the same daemon, including reload scripts that pass a transaction token to child processes.
 
-Generate completions with `swm --generate-completion-script fish`, `swm --generate-completion-script bash` or `swm --generate-completion-script zsh`. Blood embeds command help and completions generated from the Swift CLI. Refresh them with `python3 tools/update_cli.py` after building the sibling Swift checkout. The Blood binary has no runtime dependency on Swift. Validation messages may differ.
+Generate completions with `swm --generate-completion-script fish`, `swm --generate-completion-script bash` or `swm --generate-completion-script zsh`. Blood embeds help and completions generated from the Swift CLI with the Blood-only commands added by the generator. Refresh them with `python3 tools/update_cli.py` after building the sibling Swift checkout. The Blood binary has no runtime dependency on Swift. Validation messages may differ.

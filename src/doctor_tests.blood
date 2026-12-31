@@ -1,0 +1,134 @@
+namespace swm
+
+priv fn request_for(command: str, args: Vec<str>) -> ipc.message.ControlRequest fails { Error } {
+    let obj = std.json.object()
+    obj.push("id", string("test"))
+    obj.push("version", num(2))
+    obj.push("command", wire_command(command, args)?)
+    decode_request(obj.finish())?
+}
+
+test "arrangement limits round trip over IPC and respect Space scope and reload rollback" {
+    provide { std.Unsafe } {
+        provide { Focus, std.sys.Host, macos.fake.Mac, macos.system.Mac, Native, Bridge, skylight.fake.WindowServer } {
+            let d = Daemon { model: fixture() }
+            for key in ["single-window-max-width", "single-window-max-height"] {
+                assert d.dispatch(request_for("config", [key.clone()])?)? == "0"
+                let _ = d.dispatch(request_for("config", [key.clone(), "600"])?)?
+                let token = d.transaction(["begin", "25"])?
+                let _ = d.dispatch(request_for("config", [key.clone(), "--space", "current", "-20"])?)?
+                assert d.dispatch(request_for("config", [key.clone(), "--space", "1"])?)? == "580"
+                assert d.dispatch(request_for("config", [key.clone(), "--space", "2"])?)? == "600"
+                let _ = d.transaction(["rollback", token])?
+                assert d.dispatch(request_for("config", [key.clone(), "--space", "current"])?)? == "600"
+                assert (try request_for("config", [key.clone(), "2.5"])) is .Err(_)
+            }
+        }
+    }
+}
+
+test "arrangement centres only a lone visible tile inside asymmetric padding" {
+    let l = Layout {}
+    l.sync([42,43], 0, 0.4)
+    let s = Settings { layout: "dwindle", single_width: 600, single_height: 400, left: 60, top: 20, gap: 10 }
+    let original = l.frames(screen(), s)
+    assert original.get(42)?.width == 372.0
+    let _ = l.hidden.insert(43)
+    for mode in ["master","monocle","dwindle"] {
+        s.layout = mode.clone()
+        assert l.frames(screen(), s).get(42)? == macos.Rect { x: -770.0, y: 180.0, width: 600.0, height: 400.0 }
+    }
+    s.layout = "float"
+    assert l.frames(screen(), s).is_empty()
+    s.layout = "dwindle"
+    s.single_height = 0
+    l.minimum.insert(42, macos.Size { width: 720.0, height: 200.0 })
+    assert l.frames(screen(), s).get(42)? == macos.Rect { x: -830.0, y: 40.0, width: 720.0, height: 680.0 }
+    s.single_width = 2000
+    assert l.frames(screen(), s).get(42)? == s.inset(screen())
+    l.minimum.clear()
+    l.hidden.clear()
+    assert l.frames(screen(), s).get(42)? == original.get(42)?
+}
+
+test "arrangement doctor reports sustained overlap and its resolution without window titles" {
+    provide { std.Unsafe } {
+        provide { Focus, std.sys.Host, macos.fake.Mac, macos.system.Mac, Native, Bridge, skylight.fake.WindowServer } {
+            let d = Daemon { model: fixture() }
+            d.model.spaces[0].settings.layout = "dwindle"
+            d.model.windows[0].title = "sensitive title"
+            d.model.windows.push(Window { id: 43, pid: 12, app: "Test", frame: screen(), display: 7, spaces: [10] })
+            let frames = d.model.plan(42)
+            d.model.windows[1].frame = frames.get(43)?
+            let now = macos.system.uptime_ns()
+            d.journal.observe(d.model, frames, d.dragging, now - 4_000_000_000)
+            let request = request_for("doctor", [])?
+            assert d.dispatch(request)?.contains("No persistent")
+            d.journal.observe(d.model, frames, d.dragging, now)
+            let report = d.dispatch(request)?
+            assert report.contains("overlaps window 43 for 4s") && report.contains("Expected 500×700")
+            assert !report.contains("sensitive") && d.model.actions.is_empty()
+            assert d.model.windows[0].frame == screen()
+            d.model.windows[0].frame = frames.get(42)?
+            d.journal.observe(d.model, frames, d.dragging, now)
+            let resolved = d.dispatch(request)?
+            assert resolved.contains("No persistent") && resolved.contains("cleared") && !resolved.contains("sensitive")
+        }
+    }
+}
+
+test "arrangement doctor separates slow reads from intentional floats, drags and monocle" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            let d = Daemon { model: fixture() }
+            d.model.spaces[0].settings.layout = "monocle"
+            for id in [43u32,44,45,46] {
+                d.model.windows.push(Window { id, pid: 12, app: "Test", frame: screen(), display: 7, spaces: [10] })
+            }
+            d.model.windows[1].cached = true
+            d.model.windows[2].has_ax = false
+            d.model.manual.insert(45, true)
+            d.model.windows[4].frame.x += 100.0
+            d.dragging.insert(46, d.model.window(46)?)
+            let frames = d.model.plan(42)
+            for t in [0u64, 5_000_000_000] { d.journal.observe(d.model, frames, d.dragging, t) }
+            let report = d.journal.report(5_000_000_000)
+            assert report.contains("fresh Accessibility") && report.contains("missing Accessibility")
+            assert report.contains("Window 45  manual") && !report.contains("overlaps") && !report.contains("Window 46")
+            for i in 1..=24 {
+                d.model.spaces[0].settings.single_width = 500 + i.to_i64()
+                d.model.windows = [d.model.window(42)?]
+                let plan = d.model.plan(42)
+                d.journal.observe(d.model, plan, d.dragging, 5_000_000_000 + i)
+            }
+            let last = d.journal.report(6_000_000_000)
+            assert last.contains("524×700") && !last.contains("501×700")
+        }
+    }
+}
+
+test "arrangement doctor resets the mismatch timer on writes, Space changes and recovery" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            let d = Daemon { model: fixture() }
+            let _ = d.model.configure("layout", ["master"])?
+            let _ = d.model.configure("single-window-max-width", ["600"])?
+            let plan = d.model.plan(42)
+            let target = plan.get(42)?
+            d.journal.observe(d.model, plan, d.dragging, 0)
+            d.model.place(d.model.window(42)?, target)?
+            d.journal.observe(d.model, plan, d.dragging, 4_000_000_000)
+            d.model.actions.clear()
+            d.journal.observe(d.model, plan, d.dragging, 5_000_000_000)
+            d.model.windows[0].spaces = [20]
+            d.model.displays[0].current = 20
+            d.model.active = 20
+            let next = d.model.plan(42)
+            d.journal.observe(d.model, next, d.dragging, 9_000_000_000)
+            d.model.windows[0].frame = target
+            d.journal.observe(d.model, next, d.dragging, 13_000_000_000)
+            let report = d.journal.report(13_000_000_000)
+            assert report.contains("Space 20") && !report.contains("frame differs") && report.contains("No persistent")
+        }
+    }
+}

@@ -7,7 +7,7 @@ fn Manager.learn(mut m: Manager, attempted: Map<u32, macos.Rect>) {
     for w in m.windows {
         let size = m.minimum.get(w.id) ?? ZERO_SIZE
         if attempted.lookup(w.id) is .Some(target) {
-            if !m.writing(w.pid) && !m.animations.contains(w.id) && w.visible && !w.fullscreen && !w.minimized {
+            if w.has_ax && !w.cached && !m.writing(w.pid) && !m.animations.contains(w.id) && w.visible && !w.fullscreen && !w.minimized {
                 if w.frame.width > target.width + 1.0 { size.width = std.num.max(size.width, w.frame.width) }
                 if w.frame.height > target.height + 1.0 { size.height = std.num.max(size.height, w.frame.height) }
             }
@@ -19,6 +19,13 @@ fn Manager.learn(mut m: Manager, attempted: Map<u32, macos.Rect>) {
 
 fn length(size: macos.Size, vertical: bool) -> f64 {
     if vertical { size.width } else { size.height }
+}
+
+// Every visible tile needs a positive extent, even before the first
+// refusal. Otherwise a sibling can consume the whole usable span.
+fn Layout.minimum_size(l: Layout, id: u32) -> macos.Size {
+    let size = l.minimum.get(id) ?? ZERO_SIZE
+    macos.Size { width: std.num.max(1.0, size.width), height: std.num.max(1.0, size.height) }
 }
 
 fn Layout.occupied(l: Layout, path: str) -> bool {
@@ -39,21 +46,32 @@ fn Layout.visible_parent(l: Layout, id: u32) -> Option<str> {
 
 // Combine the children's minimum extents along the split axis, keeping the
 // larger perpendicular extent. Hidden subtrees take no space or gap.
-fn Layout.required(l: Layout, path: str, r: macos.Rect, gap: f64) -> macos.Size {
+fn Layout.required(mut l: Layout, path: str, r: macos.Rect, gap: f64, fit: bool) -> macos.Size {
     if l.minimum.is_empty() { return ZERO_SIZE }
     let .Some(split) = l.branches.lookup(path) else {
         for leaf in l.leaves {
-            if leaf.path == path { return l.minimum.get(leaf.id) ?? ZERO_SIZE }
+            if leaf.path == path { return l.minimum_size(leaf.id) }
         }
         return ZERO_SIZE
     }
     let a = "${path}0"
     let b = "${path}1"
-    if !l.occupied(a) { return l.required(b, r, gap) }
-    if !l.occupied(b) { return l.required(a, r, gap) }
+    if !l.occupied(a) { return l.required(b, r, gap, fit) }
+    if !l.occupied(b) { return l.required(a, r, gap, fit) }
     let vertical = split.vertical ?? (r.width >= r.height)
-    let x = l.required(a, partition(r, vertical, split.ratio, gap, !split.reversed, 0.0, 0.0), gap)
-    let y = l.required(b, partition(r, vertical, split.ratio, gap, split.reversed, 0.0, 0.0), gap)
+    let x = l.required(a, partition(r, vertical, split.ratio, gap, !split.reversed, 0.0, 0.0), gap, fit)
+    let y = l.required(b, partition(r, vertical, split.ratio, gap, split.reversed, 0.0, 0.0), gap, fit)
+    // On the disposable tree, try the other axis from the leaves up.
+    // Freeze the chosen directions so allocation uses the same requirements.
+    if fit {
+        let needed = length(x, vertical) + gap + length(y, vertical)
+        let other = length(x, !vertical) + gap + length(y, !vertical)
+        if needed > length(r.size(), vertical) && other <= length(r.size(), !vertical) {
+            vertical = !vertical
+        }
+        split.vertical = .Some(vertical)
+        l.branches.insert(path.clone(), split)
+    }
     if vertical {
         macos.Size { width: x.width + y.width + gap, height: std.num.max(x.height, y.height) }
     } else {

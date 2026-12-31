@@ -242,7 +242,7 @@ fn Manager.adopt(mut m: Manager, el: u64, id: u32, app: macos.apps.App, token: O
     true
 }
 
-fn Manager.scan(mut m: Manager) needs { Native, macos.system.Mac, macos.apps.Apps, macos.windows.Windows, skylight.windows.Windows, skylight.spaces.Spaces } fails { Error } {
+fn Manager.scan(mut m: Manager) -> Vec<Window> needs { Native, macos.system.Mac, macos.apps.Apps, macos.windows.Windows, skylight.windows.Windows, skylight.spaces.Spaces } fails { Error } {
     let pool = macos.system.Mac.pool_push()
     defer macos.system.Mac.pool_pop(pool)
     let old_display = m.current_display()
@@ -291,7 +291,7 @@ fn Manager.scan(mut m: Manager) needs { Native, macos.system.Mac, macos.apps.App
     }
     m.tokens = move tokens
     let front_pid = if macos.apps.Apps.frontmost() is .Some(app) { app.pid } else { 0 }
-    let focus = m.read_apps(apps, candidates, visible, front_pid)
+    let (focus, previous) = m.read_apps(apps, candidates, visible, front_pid)
     let known = Set.new<u32>()
     for w in m.windows { let _ = known.insert(w.id) }
     for row in server {
@@ -316,14 +316,9 @@ fn Manager.scan(mut m: Manager) needs { Native, macos.system.Mac, macos.apps.App
         if order.lookup(w.id) is .Some(i) { w.layer = .Some(front[i].layer) }
     }
     m.windows.sort_by { a, b => (order.get(a.id) ?? std.u64.MAX).cmp(order.get(b.id) ?? std.u64.MAX) }
-    if focus != m.focus && m.focus != 0 { m.recent = m.focus }
-    m.focus = focus
+    m.finish_scan(previous, focus, Native.pressed(0, 0) != 0)
     if old_display != 0 && old_display != m.current_display() { m.last_display = old_display }
-    let manual = Map.new<u32, bool>()
-    for w in m.windows {
-        if m.manual.lookup(w.id) is .Some(v) { manual.insert(w.id, v) }
-    }
-    m.manual = move manual
+    previous
 }
 
 fn find_element(w: Window) -> u64 needs { Native, macos.system.Mac } fails { Error } {

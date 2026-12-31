@@ -225,6 +225,11 @@ if CommandLine.arguments.dropFirst().first == "--snapshot" {
     try printTopology()
     exit(0)
 }"""))
+        tests = root / "Tests/SwmCoreTests"
+        shutil.copy("tools/ReplayTests.swift", tests)
         subprocess.run(["swift", "build"], cwd=root, check=True)
+        replay = Path("tests/fixtures/dwindle.json").resolve()
+        subprocess.run(["swift", "test", "--filter", "bloodLayoutReplay"], cwd=root,
+                       env=dict(os.environ, SWM_REPLAY=str(replay)), check=True)
         compare(root / ".build/debug/swm")
         integration(root)

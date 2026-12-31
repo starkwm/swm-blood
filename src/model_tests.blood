@@ -115,7 +115,7 @@ test "optional read-only desktop snapshot" {
             if std.sys.Env.var("SWM_LIVE") != .Some("1") { return }
             let m = Manager {}
             defer m.discard_reads()
-            m.scan()?
+            let _ = m.scan()?
             assert !m.displays.is_empty()
             assert !m.spaces.is_empty()
             assert m.displays[0].usable.is_valid()
@@ -327,7 +327,7 @@ test "display links wake the main loop with a bounded presentation time" {
             if std.sys.Env.var("SWM_LIVE") != .Some("1") { return }
             let m = Manager {}
             defer m.discard_reads()
-            m.scan()?
+            let _ = m.scan()?
             let l = macos.loop.MainLoop.open()?
             defer macos.loop.MainLoop.close(move l)
             let .Some(link) = ScreenLink.open(l, m.displays[0].id) else { assert false; return }

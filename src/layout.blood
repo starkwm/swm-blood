@@ -7,6 +7,8 @@ struct Settings {
     split: f64 = 0.5
     preserve: bool = false
     gap: i64 = 0
+    single_width: i64 = 0
+    single_height: i64 = 0
     top: i64 = 0
     bottom: i64 = 0
     left: i64 = 0
@@ -147,6 +149,22 @@ priv fn Layout.project(mut l: Layout, screen: macos.Rect, s: Settings) -> Map<u3
     let bounds = s.inset(screen)
     let gap = s.gap.to_f64()
     if s.layout == "float" || !bounds.is_valid() { return result }
+    if n == 1 {
+        let id = visible[0].id
+        let min = l.minimum.get(id) ?? ZERO_SIZE
+        if s.single_width > 0 {
+            let width = std.num.min(bounds.width, std.num.max(min.width, s.single_width.to_f64()))
+            bounds.x += rounded((bounds.width - width) / 2.0)
+            bounds.width = width
+        }
+        if s.single_height > 0 {
+            let height = std.num.min(bounds.height, std.num.max(min.height, s.single_height.to_f64()))
+            bounds.y += rounded((bounds.height - height) / 2.0)
+            bounds.height = height
+        }
+        result.insert(id, bounds)
+        return result
+    }
     let master_vertical = s.placement == "left" || s.placement == "right"
     let minima: Vec<f64> = []
     let stack_min = 0.0

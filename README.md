@@ -65,6 +65,8 @@ See [commands](docs/commands.md) or run `./swm --help`.
 
 - The client and daemon use Swift’s version 2 JSON protocol. For isolated testing, set `SWM_SOCKET` to an absolute path ending in `.sock` in a private directory. Never run two daemons against the same desktop.
 - Workspace, Accessibility and SkyLight events trigger scans. A periodic scan catches missed notifications. Applications can omit windows from their Accessibility list, such as those on other Spaces. The daemon probes for them in steps of about 50 ms per application, and they appear as pending until found.
+- To centre a lone tile, set `swm config single-window-max-width 1600` or `swm config single-window-max-height 1200`. Each limit defaults to zero (off). Use `--space current` to limit the change to one Space.
+- Run [`swm doctor`](docs/commands.md#arrangement-diagnostics) to see persistent problems and recent changes. These commands require the Blood client and daemon.
 - A native tab switch can change a window ID. When a focused replacement matches the application, display, Space and frame, the daemon keeps its tile and manual float setting. If both IDs remain visible, it waits up to two more scans before treating them as separate windows.
 - In master and dwindle, resize a tiled window to adjust a shared divider or drag its title bar onto another tile to swap. The layout changes on release. See [mouse controls](docs/commands.md#mouse-controls).
 - Master and dwindle remember refused tile sizes. When dwindle cannot fit them, it tries changing split directions temporarily. The saved splits return when space permits. Windows can still overlap if neither arrangement fits.

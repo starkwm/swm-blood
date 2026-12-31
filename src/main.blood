@@ -49,7 +49,10 @@ fn send(path: str, cmd: str, args: Vec<str>) -> str needs { macos.system.Mac, st
     obj.push("id", string(id))
     obj.push("version", num(2))
     let command = try { wire_command(cmd, args)? } catch {
-        e => fail diagnose("$cmd ${args[0]}", args.slice(1, args.len()), e)
+        e => {
+            if args.is_empty() { fail e }
+            fail diagnose("$cmd ${args[0]}", args.slice(1, args.len()), e)
+        }
     }
     obj.push("command", command)
     if std.sys.Env.var("SWM_RELOAD_TOKEN") is .Some(token) && !token.is_empty() { obj.push("transaction", string(token)) }
@@ -128,6 +131,10 @@ fn run(input: Vec<str>) -> str needs { std.Unsafe, Focus,
             serve(socket, if exists { config.clone() } else { "" }, level)?
         }
         return ""
+    }
+    if cmd == "doctor" {
+        if args.len() != 1 { fail usage_error("doctor", "Unexpected argument '${args[1]}'") }
+        return send(socket, cmd, [])?
     }
     check_name("", cmd)?
     if args.len() == 1 { return help_page(cmd) }

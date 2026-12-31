@@ -10,6 +10,7 @@ struct Reload {
 }
 
 struct Daemon {
+    journal: Journal = Journal {}
     pending: Vec<Confirmation> = []
     submitted: Option<Transfer> = .None
     model: Manager = Manager {}
@@ -56,7 +57,7 @@ fn Daemon.transaction(mut d: Daemon, args: Vec<str>) -> str needs { macos.system
     ""
 }
 
-fn Daemon.reflow(mut d: Daemon, insertion: u32) needs { std.sys.Stdio, Bridge, Native, macos.system.Mac } {
+fn Daemon.reflow(mut d: Daemon, insertion: u32, observed: bool) needs { std.sys.Stdio, Bridge, Native, macos.system.Mac } {
     if !d.model.rules.is_empty() || !d.model.placed.is_empty() {
         d.model.classify()
         let busy = Set.new<u32>()
@@ -68,6 +69,7 @@ fn Daemon.reflow(mut d: Daemon, insertion: u32) needs { std.sys.Stdio, Bridge, N
         d.model.apply_placements(busy)
     }
     let frames = d.model.plan(insertion)
+    if observed { d.journal.observe(d.model, frames, d.dragging, macos.system.uptime_ns()) }
     let cancel: Vec<u32> = []
     for id in d.model.animations.keys_view() {
         if d.model.animations.get_view(id) is .Some(a) && a.tiled && !frames.contains(id) { cancel.push(id) }
@@ -104,13 +106,14 @@ fn Daemon.refresh(mut d: Daemon) needs {
     if !down && d.monitor.state == 0 && d.deferred_drop.is_none() && !d.dragging.is_empty() { drop = .Some(Drop { end: cursor() }) }
     d.track_drag(before, down, drop)
     d.model.learn(d.refused)
-    d.reflow(previous)
+    d.reflow(previous, true)
 }
 
 fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str needs { std.Unsafe, Focus,
     std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.apps.Apps, skylight.spaces.Spaces,
 } fails { Error } {
     let args = request.arguments
+    if request.command == "doctor" && args.is_empty() { return d.journal.report(macos.system.uptime_ns()) }
     if args.is_empty() { fail invalid() }
     let action = args[0]
     d.model.log("debug", "daemon recv: ${request.command} $action")
@@ -186,7 +189,7 @@ fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str ne
     d.model.receipt = .None
     d.refused.clear()
     let focus = d.model.focus
-    d.reflow(focus)
+    d.reflow(focus, false)
     message
 }
 

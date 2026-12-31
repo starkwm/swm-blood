@@ -1,0 +1,133 @@
+namespace swm
+
+// Store only geometry, numeric identities and classifications supplied by swm.
+// Never retain the AX window, its title or a rule's match text in this history.
+struct TileObservation {
+    pid: i32
+    display: u32
+    space: u64
+    role: str
+    actual: macos.Rect
+    target: Option<macos.Rect>
+    problem: str = ""
+    since: u64 = 0
+    confirmed: bool = false
+}
+
+struct ArrangementEvent { time: u64, text: str }
+
+struct Journal {
+    scanned: Option<u64> = .None
+    visible: Map<u32, TileObservation> = Map.new()
+    events: Vec<ArrangementEvent> = []
+}
+
+priv fn dimensions(r: macos.Rect) -> str {
+    "${r.width.to_i64()}×${r.height.to_i64()} at (${r.x.to_i64()}, ${r.y.to_i64()})"
+}
+
+priv fn TileObservation.summary(t: TileObservation) -> str {
+    let label = if t.role.is_empty() { "tiled" } else { t.role.clone() }
+    if t.target is .Some(r) { return "$label ${dimensions(r)}" }
+    label
+}
+
+priv fn Journal.note(mut j: Journal, now: u64, text: str) {
+    if j.events.len() == 16 { let _ = j.events.try_remove(0) }
+    j.events.push(ArrangementEvent { time: now, text: text.clone() })
+}
+
+priv fn overlaps(a: macos.Rect, b: macos.Rect) -> bool {
+    std.num.min(a.max_x(), b.max_x()) - std.num.max(a.x, b.x) > 2.0 &&
+        std.num.min(a.max_y(), b.max_y()) - std.num.max(a.y, b.y) > 2.0
+}
+
+priv fn Manager.settling(m: Manager, w: Window, dragging: Map<u32, Window>) -> bool {
+    dragging.contains(w.id) || m.animations.contains(w.id) || m.rule_moves.contains(w.id) ||
+        m.workers.contains(w.pid) || m.writing(w.pid)
+}
+
+priv fn Manager.problem(m: Manager, w: Window, frames: Map<u32, macos.Rect>, dragging: Map<u32, Window>) -> str {
+    if w.cached { return "waiting for a fresh Accessibility response" }
+    if !w.has_ax { return "missing Accessibility reference" }
+    if w.reason == "pending" { return "waiting for window or Space information" }
+    if !w.reason.is_empty() || m.settling(w, dragging) { return "" }
+    let .Ok(display) = try m.display(w.display) else { return "display unavailable" }
+    if w.desktop != display.current { return "" }
+    let .Some(target) = frames.lookup(w.id) else { return "no tile fits the available area" }
+    if same_frame(target, w.frame) { return "" }
+    for peer in m.windows {
+        if peer.id == w.id || peer.display != w.display || peer.desktop != w.desktop ||
+            peer.cached || !overlaps(w.frame, peer.frame) || m.settling(peer, dragging) { continue }
+        let .Some(other) = frames.lookup(peer.id) else { continue }
+        // Monocle intentionally assigns identical frames.
+        if !target.intersects(other) { return "overlaps window ${peer.id}" }
+    }
+    "frame differs from its tile"
+}
+
+// Compare fresh observations with their targets before the daemon queues
+// writes and optimistically updates the model's window frames.
+fn Journal.observe(mut j: Journal, m: Manager, frames: Map<u32, macos.Rect>, dragging: Map<u32, Window>, now: u64) {
+    let current = Map.new<u32, TileObservation>()
+    for w in m.windows {
+        if !w.visible || w.minimized || w.fullscreen { continue }
+        let t = TileObservation {
+            pid: w.pid, display: w.display, space: w.desktop, role: w.reason.clone()
+            actual: w.frame, target: frames.lookup(w.id), problem: m.problem(w, frames, dragging), since: now
+        }
+        if j.visible.lookup(w.id) is .Some(old) {
+            let same = old.pid == t.pid && old.space == t.space && old.display == t.display
+            if !same || t.target != old.target || t.role != old.role {
+                j.note(now, "Window ${w.id}  ${t.summary()} on display ${t.display}, Space ${t.space}")
+            }
+            if same && t.problem == old.problem && t.target == old.target {
+                t.since = old.since
+                t.confirmed = old.confirmed
+            } else if old.confirmed {
+                j.note(now, "Window ${w.id}  cleared  ${old.problem}")
+            }
+        } else if j.scanned.is_some() {
+            j.note(now, "Window ${w.id}  appeared  ${t.summary()}")
+        }
+        if !t.problem.is_empty() && !t.confirmed && now >= t.since + 3_000_000_000 {
+            t.confirmed = true
+            j.note(now, "Window ${w.id}  ${t.problem}")
+        }
+        current.insert(w.id, move t)
+    }
+    for id in j.visible.keys_view() {
+        if !current.contains(id) { j.note(now, "Window $id  no longer visible") }
+    }
+    j.visible = move current
+    j.scanned = .Some(now)
+}
+
+priv fn age(now: u64, then: u64) -> str { "${(now - then) / 1_000_000_000}s" }
+
+fn Journal.report(j: Journal, now: u64) -> str {
+    let .Some(scan) = j.scanned else { return "swm doctor\nWaiting for the first desktop scan." }
+    let tiles: u64 = 0
+    let issues: Vec<str> = []
+    let others: Vec<str> = []
+    for id in j.visible.keys_view() {
+        let .Some(t) = j.visible.get_view(id) else { continue }
+        if t.target.is_some() { tiles += 1 }
+        if t.confirmed {
+            let detail = "  Window $id (PID ${t.pid})  ${t.problem} for ${age(scan, t.since)}"
+            if t.target is .Some(r) {
+                detail.push("\n    Expected ${dimensions(r)}, observed ${dimensions(t.actual)}")
+            }
+            issues.push(move detail)
+        } else if !t.role.is_empty() { others.push("  Window $id  ${t.role}") }
+    }
+    let out = "swm doctor\nLast scan ${age(now, scan)} ago  ·  ${j.visible.len()} visible  ·  $tiles tiled"
+    if issues.is_empty() { out.push("\n\nNo persistent arrangement problems detected.") }
+    else { out.push("\n\nPersistent problems\n${std.text.join(issues, "\n")}") }
+    if !others.is_empty() { out.push("\n\nOutside tiling\n${std.text.join(others, "\n")}") }
+    if !j.events.is_empty() {
+        out.push("\n\nRecent changes")
+        for e in j.events { out.push("\n  ${age(now, e.time)} ago  ${e.text}") }
+    }
+    out
+}

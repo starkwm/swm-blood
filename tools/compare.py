@@ -8,6 +8,8 @@ import socket
 import subprocess
 import tempfile
 
+from cli_extensions import PAGES, extend_completion, extend_help
+
 
 CASES = """query displays
 query windows
@@ -112,14 +114,21 @@ def compare_cli(reference):
 
         expected = run(reference)
         actual = run("./swm")
+        original = expected[1].decode()
+        if args[-1] == "--help":
+            expected = (expected[0], extend_help(" ".join(args[:-1]), original).encode(), expected[2])
+        elif args[0] == "--generate-completion-script":
+            expected = (expected[0], extend_completion(args[1], original).encode(), expected[2])
         assert actual == expected, (args, expected, actual)
-        return expected[1].decode()
+        return original
 
     paths = [[]]
     for path in paths:
         page = check([*path, "--help"])
         if "SUBCOMMANDS:" in page:
             paths.extend([*path, name] for name in re.findall(r"^  ([a-z][a-z-]*)  +", page, re.M))
+    for path, page in PAGES.items():
+        assert subprocess.check_output(["./swm", *path.split(), "--help"], text=True) == page + "\n"
     for shell in ("fish", "bash", "zsh"):
         check(["--generate-completion-script", shell])
     errors = ["windo", "help windo", "window focs", "config ga 6", "config bogus", "version"]
@@ -157,11 +166,13 @@ def integration(root):
     blood = Path.cwd() / "swm"
     (root / "commit").write_text("""#!/bin/sh
 set -eu
+"$BLOOD_CLIENT" config single-window-max-width 1600
 "$BLOOD_CLIENT" config gap +4
 "$BLOOD_CLIENT" rule add label=committed manage=off
 """)
     (root / "rollback").write_text("""#!/bin/sh
 set -eu
+"$BLOOD_CLIENT" config single-window-max-width 0
 "$SWIFT_CLIENT" config gap 40
 "$SWIFT_CLIENT" rule clear
 exit 1
@@ -172,8 +183,11 @@ set -eu
 test "$("$BLOOD_CLIENT" config gap)" = 8
 "$SWIFT_CLIENT" reload --config "$SWM_PARITY_DIR/commit"
 test "$("$SWIFT_CLIENT" config gap)" = 12
+test "$("$BLOOD_CLIENT" config single-window-max-width)" = 1600
+"$BLOOD_CLIENT" doctor | grep -q 'swm doctor'
 if "$BLOOD_CLIENT" reload --config "$SWM_PARITY_DIR/rollback" 2>/dev/null; then exit 1; fi
 test "$("$BLOOD_CLIENT" config gap)" = 12
+test "$("$BLOOD_CLIENT" config single-window-max-width)" = 1600
 "$SWIFT_CLIENT" rule list | grep -q committed
 """)
     env = dict(os.environ, SWM_PARITY_DIR=str(root), SWM_SOCKET=str(root / "control.sock"),

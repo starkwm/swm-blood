@@ -57,6 +57,8 @@ fn Settings.read(s: Settings, key: str) -> str fails { Error } {
         "split-ratio" => "${s.split}"
         "preserve-split" => if s.preserve { "on" } else { "off" }
         "gap" => "${s.gap}"
+        "single-window-max-width" => "${s.single_width}"
+        "single-window-max-height" => "${s.single_height}"
         "padding" => "--top ${s.top} --bottom ${s.bottom} --left ${s.left} --right ${s.right}"
         _ => fail .Message("Unknown setting '$key'.")
     }
@@ -118,6 +120,8 @@ fn parse_change(base: Settings, key: str, args: Vec<str>) -> Change fails { Erro
                 s.preserve = v == "on"
             }
             "gap" => s.gap = points(v, s.gap)?
+            "single-window-max-width" => s.single_width = points(v, s.single_width)?
+            "single-window-max-height" => s.single_height = points(v, s.single_height)?
             _ => fail .Message("Unknown setting '$key'.")
         }
     }
@@ -132,6 +136,8 @@ fn Change.apply(c: Change, mut s: Settings) {
         "split-ratio" => s.split = c.settings.split
         "preserve-split" => s.preserve = c.settings.preserve
         "gap" => s.gap = c.settings.gap
+        "single-window-max-width" => s.single_width = c.settings.single_width
+        "single-window-max-height" => s.single_height = c.settings.single_height
         _ => {
             if c.sides.contains("top") { s.top = c.settings.top }
             if c.sides.contains("bottom") { s.bottom = c.settings.bottom }

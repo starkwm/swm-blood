@@ -17,7 +17,14 @@ priv fn verify_frame(phase: u64, actual: macos.Rect, target: macos.Rect) -> u64 
     phase
 }
 
-const JOB_SIZE: u64 = 88
+enum WriteFailure { Move, Resize, PositionRollback, SizeRollback }
+
+// Only numeric status crosses the dispatch boundary in the C job buffer.
+const MOVE_FAILED: u64 = 1
+const RESIZE_FAILED: u64 = 2
+const POSITION_ROLLBACK_FAILED: u64 = 3
+const SIZE_ROLLBACK_FAILED: u64 = 4
+const JOB_SIZE: u64 = 96
 
 // The main loop owns the group and buffer. Only the worker accesses the buffer
 // between dispatch and successful group_wait. One batch per application may run.
@@ -35,6 +42,7 @@ struct FrameJob {
     token: i64 = -1
     op: u64 = 0
     gate: u64 = 0
+    failure: u64 = 0
 }
 
 @derive(Copy)
@@ -44,19 +52,19 @@ priv fn active_write(gate: u64) -> bool needs { Native } {
     gate == 0 || Native.wait_group(gate, 0) != 0
 }
 
-priv fn apply_frame(el: u64, current: macos.Rect, target: macos.Rect, animated: bool, gate: u64) needs { Native, FrameWriter } fails { Error } {
+priv fn apply_frame(el: u64, current: macos.Rect, target: macos.Rect, animated: bool, gate: u64) needs { Native, FrameWriter } fails { WriteFailure } {
     let resize = target.size() != current.size()
     let reposition = target.origin() != current.origin()
     if animated && reposition && (target.width > current.width || target.height > current.height) {
-        if !active_write(gate) || !FrameWriter.position(el, target.origin()) { fail .Internal("Cannot move window.") }
+        if !active_write(gate) || !FrameWriter.position(el, target.origin()) { fail .Move }
         if active_write(gate) && FrameWriter.resize(el, target.size()) { return }
-        if !active_write(gate) || !FrameWriter.position(el, current.origin()) { fail .Internal("Cannot resize window or restore position.") }
-        fail .Internal("Cannot resize window.")
+        if !active_write(gate) || !FrameWriter.position(el, current.origin()) { fail .PositionRollback }
+        fail .Resize
     }
-    if resize && (!active_write(gate) || !FrameWriter.resize(el, target.size())) { fail .Internal("Cannot resize window.") }
+    if resize && (!active_write(gate) || !FrameWriter.resize(el, target.size())) { fail .Resize }
     if !reposition || (active_write(gate) && FrameWriter.position(el, target.origin())) { return }
-    if resize && (!active_write(gate) || !FrameWriter.resize(el, current.size())) { fail .Internal("Cannot move window or restore size.") }
-    fail .Internal("Cannot move window.")
+    if resize && (!active_write(gate) || !FrameWriter.resize(el, current.size())) { fail .SizeRollback }
+    fail .Move
 }
 
 service FrameReadback { fn frame(el: u64) -> Option<macos.Rect> }
@@ -65,7 +73,7 @@ layer FrameReadback.Live: FrameReadback needs { macos.system.Mac } {
     fn frame(el: u64) -> Option<macos.Rect> { read_frame(el) }
 }
 
-priv fn write_direct(el: u64, original: macos.Rect, target: macos.Rect) needs { Native, FrameWriter, FrameReadback } fails { Error } {
+priv fn write_direct(el: u64, original: macos.Rect, target: macos.Rect) needs { Native, FrameWriter, FrameReadback } fails { WriteFailure } {
     apply_frame(el, original, target, false, 0)?
     if FrameReadback.frame(el) is .Some(actual) && !same_frame(actual, target) {
         apply_frame(el, actual, target, false, 0)?
@@ -119,12 +127,20 @@ priv fn apply_frames(buffer: u64) needs { macos.system.Mac, Native } {
         if original != target && active_write(job.gate) {
             provide { EnhancedUI.Live } { suspend_ui(mut apps, job.pid) }
         }
-        if job.generation == 0 {
-            let result = provide { FrameWriter.Live, FrameReadback.Live } { try write_direct(el, original, target) }
-            if result is .Err(_) { continue }
+        let result = if job.generation == 0 {
+            provide { FrameWriter.Live, FrameReadback.Live } { try write_direct(el, original, target) }
         } else {
-            let result = provide { FrameWriter.Live } { try apply_frame(el, original, target, true, job.gate) }
-            if result is .Err(_) { continue }
+            provide { FrameWriter.Live } { try apply_frame(el, original, target, true, job.gate) }
+        }
+        if result is .Err(reason) {
+            job.failure = match reason {
+                .Move => MOVE_FAILED
+                .Resize => RESIZE_FAILED
+                .PositionRollback => POSITION_ROLLBACK_FAILED
+                .SizeRollback => SIZE_ROLLBACK_FAILED
+            }
+            let _ = Native.save_job(address, job, JOB_SIZE)
+            continue
         }
         // Animation writes remain provisional until the delayed verification.
         job.actual_width = target.width
@@ -139,11 +155,29 @@ priv fn load_job(address: u64) -> FrameJob needs { Native } {
     job
 }
 
-fn Batch.succeeded(batch: Batch) -> bool needs { Native } {
-    for i in 0..batch.count {
-        if load_job(batch.buffer + 8 + i * JOB_SIZE).actual_width == 0.0 { return false }
+fn FrameJob.failure_message(job: FrameJob, action: str) -> str {
+    let verb = match job.op {
+        RAISE => "focus"
+        MINIMIZE => "minimize"
+        RESTORE => "unminimize"
+        _ => if !action.is_empty() { action.clone() }
+            else if job.failure == MOVE_FAILED || job.failure == SIZE_ROLLBACK_FAILED { "move" }
+            else if job.failure == RESIZE_FAILED || job.failure == POSITION_ROLLBACK_FAILED { "resize" }
+            else { "position" }
     }
-    true
+    let base = if verb == "display" { "could not move window to display: ${job.id}" }
+        else { "could not $verb window: ${job.id}" }
+    if job.failure == POSITION_ROLLBACK_FAILED { return "$base; position rollback failed and the window may be partially updated" }
+    if job.failure == SIZE_ROLLBACK_FAILED { return "$base; resize rollback failed and the window may be partially updated" }
+    base
+}
+
+fn Batch.failure(batch: Batch, action: str) -> Option<str> needs { Native } {
+    for i in 0..batch.count {
+        let job = load_job(batch.buffer + 8 + i * JOB_SIZE)
+        if job.actual_width == 0.0 { return .Some(job.failure_message(action)) }
+    }
+    .None
 }
 
 fn Batch.start(jobs: Vec<FrameJob>) -> Option<Batch> needs { Native, macos.system.Mac } {
@@ -172,6 +206,11 @@ fn Manager.finish_batch(mut m: Manager, pid: i32, wait: bool) needs { std.sys.St
         let .Some(a) = m.animations.lookup(job.id) else { continue }
         if a.start != job.generation || a.window.pid != pid { continue }
         let submitted = macos.Rect { x: job.x, y: job.y, width: job.width, height: job.height }
+        if job.failure != 0 {
+            m.log("warn", job.failure_message(""))
+            m.cancel_animation(job.id)
+            continue
+        }
         if submitted != a.target { continue }
         if job.actual_width > 0.0 && (job.op == WRITE_FRAME || job.op == VERIFY_FRAME) {
             a.phase = if job.op == WRITE_FRAME { VERIFY_FRAME } else { VERIFY_CORRECTION }

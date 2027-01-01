@@ -48,11 +48,10 @@ fn Manager.pump(mut m: Manager, socket: ipc.service.Socket) needs { Native, maco
     let now = macos.system.uptime_ns()
     let queue = std.mem.replace(mut m.actions, [])
     for action in move queue {
-        let blocked = false
-        for job in action.jobs {
-            if busy.contains(job.pid) || m.workers.contains(job.pid) { blocked = true }
-            let _ = busy.insert(job.pid)
-        }
+        // Jobs within a batch run in order and may target the same app.
+        // Only earlier batches and active frame workers can block this one.
+        let blocked = action.jobs.any({ job => busy.contains(job.pid) || m.workers.contains(job.pid) })
+        for job in action.jobs { let _ = busy.insert(job.pid) }
         let expired = now >= action.deadline
         if !expired && action.batch.is_none() && !blocked { action.batch = Batch.start(action.jobs) }
         let done = false

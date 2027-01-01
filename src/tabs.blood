@@ -76,6 +76,13 @@ priv fn Manager.rebind_tab(mut m: Manager, change: TabChange) -> bool {
     }
     m.spaces[index].layouts.insert(d.id, move layout)
     // Keep logical overrides, never transfer AX tokens or in-flight writes.
+    for key in m.pads.keys_view() {
+        if m.pads.get_view(key) is .Some(pad) && pad.id == old {
+            let name = key.clone()
+            m.pads.insert(name, Scratchpad { id, pid: w.pid, bundle: w.bundle.clone() })
+            break
+        }
+    }
     if m.manual.remove(old) is .Some(value) { m.manual.insert(id, value) }
     if m.placed.remove(old) is .Some(value) { m.placed.insert(id, move value) }
     true
@@ -90,6 +97,7 @@ fn Manager.finish_scan(mut m: Manager, previous: [Window], focus: u32, down: boo
         if focus != m.focus && m.focus != 0 { m.recent = m.focus }
         else if pending is .Some(tab) { m.recent = tab.outgoing }
     }
+    if !m.pads.is_empty() { m.sync_pads() }
     m.focus = focus
     let manual = Map.new<u32, bool>()
     for w in m.windows {

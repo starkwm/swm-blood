@@ -292,6 +292,9 @@ fn Manager.set_float(mut m: Manager, move args: Vec<str>) -> str needs { Native,
     if args.len() != 1 { fail invalid() }
     let mode = float_mode(args[0])?
     let w = m.select(selector)?
+    for pad in m.pads.values_view() {
+        if pad.matches(w) { fail .Message("Remove this window from its scratchpad before changing its float setting.") }
+    }
     if w.desktop == 0 || (!w.reason.is_empty() && !w.floating() && w.reason != "minimized") {
         fail .Message("automatic tiling unavailable for window: ${w.id}")
     }

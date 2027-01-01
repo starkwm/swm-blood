@@ -1,0 +1,59 @@
+namespace swm
+
+struct Scratchpad { id: u32, pid: i32, bundle: str }
+
+fn Scratchpad.matches(p: Scratchpad, w: Window) -> bool {
+    w.id == p.id && w.pid == p.pid && w.bundle == p.bundle
+}
+
+fn Manager.sync_pads(mut m: Manager) {
+    let live = Map.new<str, Scratchpad>()
+    for name in m.pads.keys_view() {
+        let .Some(pad) = m.pads.lookup(name) else { continue }
+        if m.windows.any({ w => pad.matches(w) }) { live.insert(name.clone(), pad) }
+    }
+    m.pads = move live
+}
+
+fn Manager.scratchpad(mut m: Manager, action: str, name: str) -> str needs { Native, macos.apps.Apps, macos.system.Mac } fails { Error } {
+    if action == "list" {
+        let rows = Map.new<str, u32>()
+        for key in m.pads.keys_view() {
+            if m.pads.get_view(key) is .Some(pad) { rows.insert(key.clone(), pad.id) }
+        }
+        return std.json.encode(rows)
+    }
+    if action == "add" {
+        let w = m.select("")?
+        if !w.visible || w.cached || !w.has_ax || w.desktop == 0 || w.dialog || (!w.reason.is_empty() && !w.floating()) {
+            fail .Message("Focus a movable, resizable window on one desktop.")
+        }
+        if m.pads.contains(name) { fail .Message("Scratchpad '$name' already exists.") }
+        for pad in m.pads.values_view() {
+            if pad.matches(w) { fail .Message("This window already has a scratchpad name.") }
+        }
+        m.cancel_animation(w.id)
+        m.pads.insert(name.clone(), Scratchpad { id: w.id, pid: w.pid, bundle: w.bundle.clone() })
+        return ""
+    }
+    let .Some(pad) = m.pads.lookup(name) else { fail .Message("Unknown scratchpad '$name'.") }
+    let w = m.window(pad.id)?
+    if !pad.matches(w) { fail .Message("Scratchpad window was replaced.") }
+    if action == "remove" {
+        if w.minimized { m.enqueue([mutation(w, w.frame, RESTORE)?])? }
+        let _ = m.pads.remove(name)
+        return ""
+    }
+    if w.fullscreen || w.cached || !w.has_ax { fail .Message("Scratchpad is unavailable.") }
+    let hide = action == "hide" || (action == "toggle" && w.visible && !w.minimized)
+    if hide {
+        if !w.minimized { m.enqueue([mutation(w, w.frame, MINIMIZE)?])? }
+    } else {
+        let jobs: Vec<FrameJob> = []
+        if w.minimized { jobs.push(mutation(w, w.frame, RESTORE)?) }
+        jobs.push(mutation(w, w.frame, RAISE)?)
+        if !macos.apps.Apps.activate(w.pid) { fail .Message("Cannot activate scratchpad application.") }
+        m.enqueue(move jobs)?
+    }
+    ""
+}

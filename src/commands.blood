@@ -198,13 +198,17 @@ fn Manager.edit_layout(mut m: Manager, w: Window, action: str, args: Vec<str>) f
         if args.len() != 1 { fail invalid() }
         let other = try { m.neighbour(w, args[0], .Tiled)? } catch { _ => fail layout_error(w.id, action, args) }
         l.swap_tiles(w.id, other.id)
+        l.focused = w.id
     } else {
         if s.layout != "dwindle" { fail layout_error(w.id, action, args) }
         let .Some(path) = l.folded().visible_parent(l.anchor(w.id)) else { fail layout_error(w.id, action, args) }
         let .Some(split) = l.branches.lookup(path) else { fail invalid() }
         if action == "split-ratio" {
             if args.len() != 1 { fail invalid() }
-            split.ratio = ratio(args[0], split.ratio, action)?
+            // The ratio is the selected window's own share. Storage counts the leading side.
+            let leading = l.leading(w.id, path, split)
+            let share = ratio(args[0], if leading { split.ratio } else { 1.0 - split.ratio }, action)?
+            split.ratio = if leading { share } else { 1.0 - share }
         } else {
             if !args.is_empty() { fail invalid() }
             if action == "swap-split" { l.swap_children(path) }

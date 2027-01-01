@@ -68,6 +68,7 @@ struct Manager {
     displays: Vec<Display> = []
     spaces: Vec<Space> = []
     windows: Vec<Window> = []
+    pads: Map<str, Scratchpad> = Map.new()
     preferences: Map<str, Preference> = Map.new()
     placed: Map<u32, Placement> = Map.new()
     manual: Map<u32, bool> = Map.new()
@@ -180,7 +181,9 @@ fn Manager.classify(mut m: Manager) needs { Bridge, macos.system.Mac } {
             w.reason = "pending"
             continue
         }
-        w.reason = reason(w, desktops, fullscreen, m.manual.lookup(w.id), management(m.rules, w), settings)
+        let manual = m.manual.lookup(w.id)
+        for pad in m.pads.values_view() { if pad.matches(w) { manual = .Some(true); break } }
+        w.reason = reason(w, desktops, fullscreen, manual, management(m.rules, w), settings)
     }
 }
 

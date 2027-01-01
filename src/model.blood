@@ -108,7 +108,7 @@ fn Manager.configure(mut m: Manager, key: str, move args: Vec<str>) -> str fails
         base = m.spaces[index].settings.clone()
     }
     if args.is_empty() { return base.read(key)? }
-    let change = parse_change(base, key, args)?
+    let change = scoped_change(base, key, args, scope.is_some())?
     if scope.is_none() { change.apply(mut m.defaults) }
     for i in 0..m.spaces.len() {
         if scope.is_some() && scope != .Some(i) { continue }

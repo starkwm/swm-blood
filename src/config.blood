@@ -6,7 +6,6 @@ fn invalid() -> Error { .Message("Invalid arguments. See swm --help.") }
 
 fn integer(text: str) -> i64 fails { Error } {
     let n = try { std.num.parse_i64(text)? } catch { _ => fail .Message("Expected an integer, got '$text'.") }
-    if n < -2147483648 || n > 2147483647 { fail .Message("Integer out of range.") }
     n
 }
 
@@ -18,14 +17,17 @@ fn number(text: str) -> u64 fails { Error } {
 
 fn signed(text: str) -> bool { text.starts_with("+") || text.starts_with("-") }
 
-fn points(text: str, old: i64) -> i64 fails { Error } {
+fn points(text: str, old: i64, context: str) -> i64 fails { Error } {
     let n = integer(text)?
-    std.num.clamp(if signed(text) { old + n } else { n }, 0, 2147483647)
+    if !signed(text) { return n }
+    // Existing padding and gaps are non-negative, so only addition can overflow.
+    if n > 9223372036854775807 - old { fail .Message("$context adjustment overflows integer range") }
+    std.num.max(old + n, 0)
 }
 
 fn ratio(text: str, old: f64) -> f64 fails { Error } {
     let n = try { std.num.parse_f64(text)? } catch { _ => fail invalid() }
-    if !(n >= -1.0 && n <= 1.0) { fail invalid() }
+    if !std.f64.is_finite(n) { fail invalid() }
     if signed(text) { return std.num.clamp(old + n, 0.1, 0.9) }
     if n < 0.1 || n > 0.9 { fail .Message("Ratio must be between 0.1 and 0.9.") }
     n
@@ -73,6 +75,11 @@ struct Change {
 }
 
 fn parse_change(base: Settings, key: str, args: Vec<str>) -> Change fails { Error } {
+    scoped_change(base, key, args, false)?
+}
+
+fn scoped_change(base: Settings, key: str, args: Vec<str>, scoped: bool) -> Change fails { Error } {
+    let context = if scoped { "space $key" } else { "config $key" }
     let s = base.clone()
     let sides: Vec<str> = []
     if key == "padding" {
@@ -88,10 +95,10 @@ fn parse_change(base: Settings, key: str, args: Vec<str>) -> Change fails { Erro
             if value.is_empty() { continue }
             sides.push(name.clone())
             match name {
-                "top" => s.top = points(value, s.top)?
-                "bottom" => s.bottom = points(value, s.bottom)?
-                "left" => s.left = points(value, s.left)?
-                _ => s.right = points(value, s.right)?
+                "top" => s.top = points(value, s.top, context)?
+                "bottom" => s.bottom = points(value, s.bottom, context)?
+                "left" => s.left = points(value, s.left, context)?
+                _ => s.right = points(value, s.right, context)?
             }
         }
         if sides.is_empty() { fail invalid() }
@@ -123,9 +130,9 @@ fn parse_change(base: Settings, key: str, args: Vec<str>) -> Change fails { Erro
                 else if key == "restore-session" { s.restore = v == "on" }
                 else { s.preserve = v == "on" }
             }
-            "gap" => s.gap = points(v, s.gap)?
-            "single-window-max-width" => s.single_width = points(v, s.single_width)?
-            "single-window-max-height" => s.single_height = points(v, s.single_height)?
+            "gap" => s.gap = points(v, s.gap, context)?
+            "single-window-max-width" => s.single_width = points(v, s.single_width, context)?
+            "single-window-max-height" => s.single_height = points(v, s.single_height, context)?
             _ => fail .Message("Unknown setting '$key'.")
         }
     }

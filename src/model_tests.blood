@@ -364,3 +364,21 @@ test "activation follows live Space order and fails when a pending target disapp
         assert e.code() == "internalError" && e.message().contains("disappeared")
     }
 }
+
+test "numeric changes accept Swift Int bounds and reject overflow atomically" {
+    let m = fixture()
+    let _ = m.configure("gap", ["9223372036854775807"])?
+    let .Err(e) = try m.configure("gap", ["+1"]) else { assert false; return }
+    assert e.message() == "config gap adjustment overflows integer range"
+    assert m.configure("gap", [])? == "9223372036854775807"
+    let _ = m.configure("gap", ["-9223372036854775808"])?
+    assert m.configure("gap", [])? == "0"
+    let _ = m.configure("padding", ["--space", "1", "--right", "9223372036854775807"])?
+    let .Err(p) = try m.configure("padding", ["--space", "1", "+1"]) else { assert false; return }
+    assert p.message() == "space padding adjustment overflows integer range"
+    assert m.spaces[0].settings.top == 0
+    let _ = m.configure("master-ratio", ["+5.0"])?
+    let _ = m.configure("split-ratio", ["-2.5"])?
+    assert m.defaults.master == 0.9 && m.defaults.split == 0.1
+    assert (try m.configure("split-ratio", ["2.5"])) is .Err(_)
+}

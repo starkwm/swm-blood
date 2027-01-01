@@ -31,6 +31,14 @@ query windows --display=2
 query windows --space 1
 config gap
 config gap -3
+config gap 9223372036854775807
+config padding --top +4294967296
+config master-ratio +2.5
+config split-ratio -2
+window split-ratio +4
+window move --absolute -4294967296 4294967296
+window resize 2147483648 300
+window grid 4294967296 2 0 0 1 1
 config padding 8 --top +4
 config padding
 config layout --space current dwindle

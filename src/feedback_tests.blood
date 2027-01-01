@@ -34,3 +34,36 @@ test "feedback projects the incoming tile and highlights the active stack member
         }
     }
 }
+
+test "subscriber receives the initial state and a title-free update over the same socket" {
+    provide { std.Unsafe } {
+        provide { Focus, std.sys.Host, ipc.Live, macos.fake.Mac, macos.system.Mac, Native, Bridge, skylight.fake.WindowServer } {
+            let dir = "/tmp/swm-stream-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+            std.sys.Fs.make_dir_all(dir)?
+            defer { let _ = try std.sys.Fs.remove_tree(dir) }
+            let path = "$dir/control.sock"
+            let socket = ipc.service.ControlSocket.open(ipc.server.Config { path:path.clone(), service_name:"swm", json_payloads:true })?
+            defer ipc.service.ControlSocket.close(move socket)
+            let d = Daemon { model:tiled_manager() }
+            d.model.windows[0].title = "private document"
+            let client = ipc.client.Client.connect(path,"swm",false,1000)?
+            defer ipc.client.Client.close(move client)
+            let obj = std.json.object()
+            obj.push("id",string("listen"))
+            obj.push("command",wire_command("subscribe",[])?)
+            obj.push("version",num(2))
+            client.send<std.json.Value>(obj.finish())?
+            d.poll(socket,0)?
+            d.poll(socket,0)?
+            let first = raw(member(client.receive<std.json.Value>()?,"message"))?
+            assert !first.contains("private document") && std.json.decode<DesktopState>(first)?.focus == 42
+            d.changed = true
+            d.poll(socket,0)?
+            d.model.focus = 43
+            let _ = d.dispatch(ipc.message.ControlRequest { command:"layout",arguments:["insert","left"] })?
+            d.poll(socket,0)?
+            let next = std.json.decode<DesktopState>(client.receive<str>()?)?
+            assert next.focus == 43 && next.layouts[0].insertion.is_some()
+        }
+    }
+}

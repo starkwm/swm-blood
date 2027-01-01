@@ -1,0 +1,90 @@
+namespace swm
+
+// Publish complete, title-free snapshots so listeners can recover on reconnect.
+@derive(std.Json)
+struct WindowState {
+    id: u32
+    display: u32
+    space: u64
+    frame: Vec<f64>
+    visible: bool
+    minimized: bool
+    reason: str
+}
+
+@derive(std.Json)
+struct LayoutState {
+    display: u32
+    space: u64
+    layout: str
+    placement: str
+    tree: Tree
+    insertion: Option<NextSplit>
+    gap: i64
+    padding: Vec<i64>
+}
+
+@derive(std.Json)
+struct DesktopState {
+    focus: u32
+    active: u64
+    windows: Vec<WindowState> = []
+    layouts: Vec<LayoutState> = []
+}
+
+fn Manager.desktop_state(m: Manager) -> str {
+    let state = DesktopState { focus:m.focus, active:m.active }
+    for w in m.windows {
+        let r = w.frame
+        state.windows.push(WindowState { id:w.id, display:w.display, space:w.desktop,
+            frame:[r.x,r.y,r.width,r.height], visible:w.visible, minimized:w.minimized, reason:w.reason.clone() })
+    }
+    state.windows.sort_by { a,b => a.id.cmp(b.id) }
+    for d in m.displays {
+        let .Ok(i) = try m.space_index(d.current) else { continue }
+        let s = m.spaces[i].settings
+        let layout = m.spaces[i].layouts.get(d.id) ?? Layout {}
+        state.layouts.push(LayoutState { display:d.id, space:d.current, layout:s.layout.clone(),
+            placement:s.placement.clone(), tree:layout.tree(s.master), insertion:layout.next_split,
+            gap:s.gap, padding:[s.top,s.right,s.bottom,s.left] })
+    }
+    std.json.encode(state)
+}
+
+fn Daemon.publish(mut d: Daemon, socket: ipc.service.Socket) needs { ipc.service.ControlSocket } {
+    if !d.changed { return }
+    d.changed = false
+    if ipc.service.ControlSocket.subscriber_count(socket) == 0 {
+        d.last_state = ""
+        return
+    }
+    let state = d.model.desktop_state()
+    if state == d.last_state { return }
+    d.last_state = state.clone()
+    ipc.service.ControlSocket.publish(socket, ipc.message.ControlResponse.with_value(string(state)))
+}
+
+fn subscribe(path: str) -> str needs {
+    macos.system.Mac, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio,
+} fails { Error } {
+    let id = uuid()
+    let obj = std.json.object()
+    obj.push("id", string(id))
+    obj.push("version", num(2))
+    obj.push("command", tag("subscribe"))
+    let client = ipc.client.Client.connect(path, "swm", true, 5000) ?? fail .Message("daemon is not running")
+    defer ipc.client.Client.close(move client)
+    try { client.send<std.json.Value>(obj.finish())? } catch { e => fail .Message(e.message()) }
+    let first = true
+    loop {
+        let packet = try { client.receive<std.json.Value>()? } catch { e => fail .Message(e.message()) }
+        let state = if first {
+            if member(packet,"id").as_str() != .Some(id.clone()) { fail .Message("Unexpected IPC response ID.") }
+            let message = raw(member(packet,"message"))?
+            if member(packet,"ok").as_bool() != .Some(true) { fail .Message(message) }
+            first = false
+            message
+        } else { raw(packet)? }
+        if (try std.sys.Stdio.write_out("$state\n")) is .Err(_) { return "" }
+    }
+}

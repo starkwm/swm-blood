@@ -57,6 +57,9 @@ fn Settings.read(s: Settings, key: str) -> str fails { Error } {
         "master-placement" => s.placement.clone()
         "master-ratio" => "${s.master}"
         "split-ratio" => "${s.split}"
+        "focus-border" => if s.border { "on" } else { "off" }
+        "insertion-preview" => if s.preview { "on" } else { "off" }
+        "stack-indicator" => if s.indicator { "on" } else { "off" }
         "smart-insertion" => if s.smart { "on" } else { "off" }
         "restore-session" => if s.restore { "on" } else { "off" }
         "preserve-split" => if s.preserve { "on" } else { "off" }
@@ -124,9 +127,12 @@ fn scoped_change(base: Settings, key: str, args: Vec<str>, scoped: bool) -> Chan
             }
             "master-ratio" => s.master = ratio(v, s.master)?
             "split-ratio" => s.split = ratio(v, s.split)?
-            "preserve-split" | "smart-insertion" | "restore-session" => {
+            "focus-border" | "insertion-preview" | "stack-indicator" | "preserve-split" | "smart-insertion" | "restore-session" => {
                 if v != "on" && v != "off" { fail invalid() }
-                if key == "smart-insertion" { s.smart = v == "on" }
+                if key == "focus-border" { s.border = v == "on" }
+                else if key == "insertion-preview" { s.preview = v == "on" }
+                else if key == "stack-indicator" { s.indicator = v == "on" }
+                else if key == "smart-insertion" { s.smart = v == "on" }
                 else if key == "restore-session" { s.restore = v == "on" }
                 else { s.preserve = v == "on" }
             }
@@ -145,6 +151,9 @@ fn Change.apply(c: Change, mut s: Settings) {
         "master-placement" => s.placement = c.settings.placement.clone()
         "master-ratio" => s.master = c.settings.master
         "split-ratio" => s.split = c.settings.split
+        "focus-border" => s.border = c.settings.border
+        "insertion-preview" => s.preview = c.settings.preview
+        "stack-indicator" => s.indicator = c.settings.indicator
         "smart-insertion" => s.smart = c.settings.smart
         "restore-session" => s.restore = c.settings.restore
         "preserve-split" => s.preserve = c.settings.preserve

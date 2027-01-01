@@ -1,0 +1,114 @@
+namespace swm
+
+@derive(Copy, Eq)
+struct Cue {
+    target: u32
+    space: u64
+    frame: macos.Rect
+    border: bool = false
+    preview: bool = false
+    members: u64 = 0
+    selected: u64 = 0
+}
+
+// Project a synthetic leaf on a copy. The preview follows the planner's
+// divider rounding, padding and gaps without consuming the pending split.
+fn Layout.preview_frame(l: Layout, d: Display, settings: Settings) -> Option<macos.Rect> {
+    let .Some(next) = l.next_split else { return .None }
+    let copy = l.clone()
+    let ids: Vec<u32> = [leaf.id for leaf in l.leaves]
+    ids.push(0)
+    copy.sync(ids, next.anchor, settings.split)
+    copy.frames(d.usable, settings).lookup(0)
+}
+
+// The desktop scan orders windows front to back. Keep a marker above
+// the top visible member even after focus moves to another tile.
+priv fn Manager.stack_top(m: Manager, l: Layout, anchor: u32) -> u32 {
+    if !l.hidden.contains(m.focus) && l.anchor(m.focus) == anchor { return m.focus }
+    for w in m.windows {
+        if eligible_tile(w) && l.anchor(w.id) == anchor { return w.id }
+    }
+    anchor
+}
+
+fn Manager.feedback(m: Manager) -> Vec<Cue> {
+    let cues: Vec<Cue> = []
+    for d in m.displays {
+        let .Ok(index) = try m.space_index(d.current) else { continue }
+        let s = m.spaces[index]
+        if !s.normal || (!s.settings.border && !s.settings.preview && !s.settings.indicator) { continue }
+        let .Some(l) = s.layouts.get_view(d.id) else { continue }
+        let tiled = s.settings.layout == "master" || s.settings.layout == "dwindle"
+        if s.settings.preview && l.next_split is .Some(next) {
+            if l.preview_frame(d, s.settings) is .Some(r) {
+                let target = m.stack_top(l,l.anchor(next.anchor))
+                cues.push(Cue { target, space:s.id, frame:r, preview:true })
+            }
+        }
+        for w in m.windows {
+            if w.display != d.id || w.desktop != s.id || !w.visible || w.minimized || w.cached || w.fullscreen || !w.has_ax { continue }
+            let cue = Cue { target:w.id, space:s.id, frame:w.frame, border:s.settings.border && w.id == m.focus }
+            if tiled && s.settings.indicator && eligible_tile(w) {
+                for group in l.stacks {
+                    if !group.contains(w.id) { continue }
+                    let top = m.stack_top(l,l.anchor(w.id))
+                    if top != w.id { break }
+                    for id in group {
+                        if l.hidden.contains(id) { continue }
+                        cue.members += 1
+                        if id == m.focus { cue.selected = cue.members }
+                    }
+                    break
+                }
+            }
+            if !cue.border && cue.members < 2 { continue }
+            if !cue.border {
+                let width = std.num.min(w.frame.width, cue.members.to_f64() * 13.0 + 12.0)
+                cue.frame.x += (w.frame.width - width) / 2.0
+                cue.frame.y += 6.0
+                cue.frame.width = width
+                cue.frame.height = 16.0
+            }
+            if cue.frame.is_valid() && cue.frame.width >= 12.0 && cue.frame.height >= 12.0 && cue.frame.width*cue.frame.height <= 40_000_000.0 { cues.push(cue) }
+        }
+    }
+    cues
+}
+
+priv fn inset_rect(r: macos.Rect, n: f64) -> macos.Rect {
+    macos.Rect { x:r.x+n, y:r.y+n, width:r.width-2.0*n, height:r.height-2.0*n }
+}
+
+// A clipped outer path with the cutout beyond the clip gives a solid pill.
+priv fn pill(ctx: macos.graphics.Context, r: macos.Rect, color: macos.graphics.Color) needs { macos.graphics.CG } fails { macos.graphics.Error } {
+    ctx.save()
+    defer ctx.restore()
+    ctx.clip(r)
+    let outside = macos.Rect { x:r.max_x()+1.0, y:r.y, width:1.0, height:1.0 }
+    ctx.fill_ring(r, outside, .Round { outer:std.num.min(r.width,r.height)/2.0, inner:0.0 }, color)?
+}
+
+fn Cue.draw(c: Cue, ctx: macos.graphics.Context) needs { macos.graphics.CG } fails { macos.graphics.Error } {
+    let r = macos.Rect { x:0.0, y:0.0, width:c.frame.width, height:c.frame.height }
+    ctx.clear(r)
+    let accent = macos.graphics.Color { r:0.23, g:0.79, b:1.0, a:1.0 }
+    if c.preview {
+        let tint = macos.graphics.Color { r:0.17, g:0.8, b:0.66, a:0.25 }
+        ctx.fill_ring(r, macos.Rect { x:-2.0,y:-2.0,width:1.0,height:1.0 }, .Round { outer:10.0,inner:0.0 }, tint)?
+        accent = macos.graphics.Color { r:0.2,g:0.95,b:0.73,a:0.95 }
+    }
+    if (c.border || c.preview) && r.width > 6.0 && r.height > 6.0 {
+        ctx.fill_ring(r, inset_rect(r, 2.5), .Round { outer:10.0, inner:7.5 }, accent)?
+    }
+    if c.members < 2 { return }
+    let step = std.num.min(13.0, (r.width - 8.0) / c.members.to_f64())
+    let width = step * c.members.to_f64() + 8.0
+    let left = (r.width-width)/2.0
+    let y = if c.border { r.height-22.0 } else { 0.0 }
+    pill(ctx, macos.Rect { x:left,y,width,height:16.0 }, macos.graphics.Color { r:0.05,g:0.08,b:0.14,a:0.93 })?
+    for i in 0..c.members {
+        let color = if i+1 == c.selected { accent } else { macos.graphics.Color { r:0.68,g:0.73,b:0.82,a:1.0 } }
+        pill(ctx, macos.Rect { x:left+4.0+step*(i.to_f64()+0.2), y:y+5.0, width:step*0.6, height:6.0 },color)?
+    }
+}

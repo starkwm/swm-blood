@@ -84,3 +84,22 @@ fn Layout.balance(mut l: Layout) {
         l.branches.insert(path.clone(), split)
     }
 }
+
+@derive(std.Json)
+struct StackMember { id: u32, app: str, focused: bool, hidden: bool }
+
+fn Manager.stack_list(m: Manager) -> str fails { Error } {
+    let display = m.current_display()
+    let index = m.space_index(m.display(display)?.current)?
+    let .Some(l) = m.spaces[index].layouts.get_view(display) else { return "[]" }
+    let groups: Vec<Vec<StackMember>> = []
+    for group in l.stacks {
+        let members: Vec<StackMember> = []
+        for id in group {
+            let .Ok(w) = try m.window(id) else { continue }
+            members.push(StackMember { id,app:w.app.clone(),focused:id==m.focus,hidden:l.hidden.contains(id) })
+        }
+        groups.push(move members)
+    }
+    std.json.encode(groups)
+}

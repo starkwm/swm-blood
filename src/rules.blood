@@ -211,7 +211,7 @@ fn Manager.apply_placements(mut m: Manager, dragging: Set<u32>) needs { Native, 
                 completed.insert(w.id, done)
                 continue
             }
-            if t.frame is .Some(r) {
+            if (try m.space_index(t.target)) is .Ok(index) && fit_transfer(m.displays, m.spaces[index].owner, w.frame) is .Some(r) {
                 if (try m.place(w, r)) is .Ok(_) { m.windows[i].frame = r }
                 else { m.log("warn", "rule for ${w.id}: destination frame failed.") }
             }

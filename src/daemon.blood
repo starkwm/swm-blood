@@ -122,7 +122,7 @@ fn Daemon.refresh(mut d: Daemon) needs {
 }
 
 fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str needs { std.Unsafe, Focus,
-    std.sys.Fs, std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.apps.Apps, skylight.spaces.Spaces,
+    std.sys.Fs, std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.apps.Apps, skylight.windows.Windows, skylight.spaces.Spaces,
 } fails { Error } {
     let args = request.arguments
     if request.command == "doctor" && args.is_empty() { return d.journal.report(macos.system.uptime_ns()) }
@@ -220,6 +220,7 @@ fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str ne
                 d.check_available(transfer)?
                 d.model.cancel_animation(w.id)
                 if d.model.workers.contains(w.pid) || d.model.writing(w.pid) { fail .Message("Window is busy.") }
+                if !w.still_owned() { fail .Message("window not found: ${w.id}") }
                 move_space(w, destination)?
                 d.submitted = .Some(transfer)
                 return ""

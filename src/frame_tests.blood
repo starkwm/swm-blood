@@ -113,3 +113,24 @@ test "frame batches suspend Enhanced UI once per app and restore only enabled ap
         assert UITrace.events() == [11,12,-11]
     }
 }
+
+layer ConstrainedFrame: FrameReadback {
+    fn frame(el: u64) -> Option<macos.Rect> {
+        let actual = screen()
+        actual.x += el.to_f64()
+        .Some(actual)
+    }
+}
+
+test "direct writes correct drift once using the observed frame" {
+    let start = screen()
+    start.width -= 100.0
+    provide { Native, RefusingWriter, ConstrainedFrame } {
+        write_direct(1, start, screen())?
+        assert FrameTrace.writes() == [1000.0]
+    }
+    provide { Native, RefusingWriter, ConstrainedFrame } {
+        assert (try write_direct(2, start, screen())) is .Err(_)
+        assert FrameTrace.writes() == [1000.0, -1000.0]
+    }
+}

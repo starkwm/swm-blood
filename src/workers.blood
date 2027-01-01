@@ -59,6 +59,19 @@ priv fn apply_frame(el: u64, current: macos.Rect, target: macos.Rect, animated: 
     fail .Internal("Cannot move window.")
 }
 
+service FrameReadback { fn frame(el: u64) -> Option<macos.Rect> }
+
+layer FrameReadback.Live: FrameReadback needs { macos.system.Mac } {
+    fn frame(el: u64) -> Option<macos.Rect> { read_frame(el) }
+}
+
+priv fn write_direct(el: u64, original: macos.Rect, target: macos.Rect) needs { Native, FrameWriter, FrameReadback } fails { Error } {
+    apply_frame(el, original, target, false, 0)?
+    if FrameReadback.frame(el) is .Some(actual) && !same_frame(actual, target) {
+        apply_frame(el, actual, target, false, 0)?
+    }
+}
+
 priv fn suspend_ui(mut apps: Map<i32, u64>, pid: i32) needs { EnhancedUI } {
     if !apps.contains(pid) { apps.insert(pid, EnhancedUI.suspend(pid)) }
 }
@@ -106,19 +119,16 @@ priv fn apply_frames(buffer: u64) needs { macos.system.Mac, Native } {
         if original != target && active_write(job.gate) {
             provide { EnhancedUI.Live } { suspend_ui(mut apps, job.pid) }
         }
-        // Direct actions use generation zero. Animation jobs carry their start time.
-        let result = provide { FrameWriter.Live } { try apply_frame(el, original, target, job.generation != 0, job.gate) }
-        if result is .Err(_) { continue }
-        if job.generation != 0 {
-            // A successful write is provisional until a later display tick.
-            job.actual_width = target.width
-            job.actual_height = target.height
-            let _ = Native.save_job(address, job, JOB_SIZE)
-            continue
+        if job.generation == 0 {
+            let result = provide { FrameWriter.Live, FrameReadback.Live } { try write_direct(el, original, target) }
+            if result is .Err(_) { continue }
+        } else {
+            let result = provide { FrameWriter.Live } { try apply_frame(el, original, target, true, job.gate) }
+            if result is .Err(_) { continue }
         }
-        let .Some(actual) = read_frame(el) else { continue }
-        job.actual_width = actual.width
-        job.actual_height = actual.height
+        // Animation writes remain provisional until the delayed verification.
+        job.actual_width = target.width
+        job.actual_height = target.height
         let _ = Native.save_job(address, job, JOB_SIZE)
     }
 }

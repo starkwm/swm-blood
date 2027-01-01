@@ -65,6 +65,48 @@ test "Swift parity over a real control socket isolates a failed request" {
     }
 }
 
+test "recorded Swift daemon replies match over a real control socket" {
+    provide { std.Unsafe } {
+        provide { Focus, std.sys.Host, ipc.Live, macos.fake.Mac, macos.system.Mac, Native, Bridge, skylight.fake.WindowServer } {
+            let dir = "/tmp/swm-replies-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+            std.sys.Fs.make_dir_all(dir)?
+            defer { let _ = try std.sys.Fs.remove_tree(dir) }
+            let path = "$dir/control.sock"
+            let socket = ipc.service.ControlSocket.open(ipc.server.Config { path: path.clone(), service_name: "swm", json_payloads: true })?
+            defer ipc.service.ControlSocket.close(move socket)
+            let a = skylight.types.SpaceId { value: 10 }
+            let b = skylight.types.SpaceId { value: 20 }
+            skylight.fake.Control.set_displays([skylight.types.DisplaySpaces {
+                id: skylight.types.DisplayId { value: "Main" }, current_space_id: .Some(a)
+                spaces: [skylight.types.Space { id: a, kind: .Desktop }, skylight.types.Space { id: b, kind: .Desktop }]
+            }])
+            skylight.fake.Control.set_active_space(.Some(a))
+            let d = Daemon {}
+            defer d.model.discard_reads()
+            d.refresh()?
+            let steps = std.json.decode<Vec<std.json.Value>>(std.sys.Fs.read_text("tests/fixtures/replies.json")?)?
+            assert !steps.is_empty()
+            let failures: Vec<str> = []
+            for step in steps {
+                let client = ipc.client.Client.connect_with(ipc.client.Options { path: path.clone(), service_name: "swm" })?
+                defer ipc.client.Client.close(move client)
+                client.send<std.json.Value>(member(step, "request"))?
+                d.poll(socket, 0)?
+                d.poll(socket, 0)?
+                let actual = client.receive<std.json.Value>()?
+                let expected = member(step, "response")
+                for key in ["id", "ok", "message", "errorCode"] {
+                    if member(actual, key) != member(expected, key) {
+                        failures.push("${member(step, "request")} $key: ${member(actual, key)}, Swift: ${member(expected, key)}")
+                    }
+                }
+            }
+            for failure in failures { std.sys.Stdio.eprintln(failure) }
+            assert failures.is_empty()
+        }
+    }
+}
+
 test "failed reload restores rules and scoped settings" {
     provide { std.Unsafe } {
         provide { Bridge, macos.system.Mac } {

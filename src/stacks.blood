@@ -1,0 +1,86 @@
+namespace swm
+
+// A stack keeps every member's leaf. The first available member supplies
+// the tile, so detaching a window restores its place in the split tree.
+fn Layout.anchor(l: Layout, id: u32) -> u32 {
+    for group in l.stacks {
+        if !group.contains(id) { continue }
+        for member in group { if !l.hidden.contains(member) { return member } }
+    }
+    id
+}
+
+fn Layout.detach(mut l: Layout, id: u32) -> bool {
+    let .Some(i) = l.stacks.find_index({ g => g.contains(id) }) else { return false }
+    let group = l.stacks.try_remove(i) ?? []
+    let _ = group.try_remove(group.find_index({ item => item == id }) ?? group.len())
+    if group.len() >= 2 { l.stacks.push(move group) }
+    true
+}
+
+fn Layout.join_stack(mut l: Layout, id: u32, target: u32) fails { Error } {
+    if l.anchor(id) == l.anchor(target) { fail .Message("Windows already share a tile.") }
+    let _ = l.detach(id)
+    if l.stacks.find_index({ g => g.contains(target) }) is .Some(i) {
+        l.stacks[i].push(id)
+    } else { l.stacks.push([target, id]) }
+}
+
+fn Layout.stack_neighbour(l: Layout, id: u32, direction: str) -> u32 fails { Error } {
+    for group in l.stacks {
+        if !group.contains(id) { continue }
+        let active: Vec<u32> = []
+        for member in group { if !l.hidden.contains(member) { active.push(member) } }
+        let .Some(i) = active.find_index({ item => item == id }) else { break }
+        if active.len() > 1 { return active[cycle(i, active.len(), direction)] }
+    }
+    fail .Message("No other visible window in this stack.")
+}
+
+fn Layout.folded(l: Layout) -> Layout {
+    let view = l.clone()
+    for group in l.stacks {
+        let root = l.anchor(group[0])
+        let size = l.minimum.get(root) ?? ZERO_SIZE
+        for id in group {
+            if id == root || l.hidden.contains(id) { continue }
+            let _ = view.hidden.insert(id)
+            if l.minimum.lookup(id) is .Some(min) {
+                size.width = std.num.max(size.width, min.width)
+                size.height = std.num.max(size.height, min.height)
+            }
+        }
+        if size != ZERO_SIZE { view.minimum.insert(root, size) }
+    }
+    view.stacks.clear()
+    view
+}
+
+fn Layout.stack_frames(mut l: Layout, screen: macos.Rect, s: Settings) -> Map<u32, macos.Rect> {
+    let projection = l.folded()
+    let frames = projection.frames(screen, s)
+    l.branches = move projection.branches
+    for group in l.stacks {
+        let .Some(r) = frames.lookup(l.anchor(group[0])) else { continue }
+        for id in group { if !l.hidden.contains(id) { frames.insert(id, r) } }
+    }
+    frames
+}
+
+fn Layout.balance(mut l: Layout) {
+    let visible = l.folded()
+    for path in visible.branches.keys_view() {
+        let .Some(split) = visible.branches.lookup(path) else { continue }
+        let first: u64 = 0
+        let second: u64 = 0
+        for leaf in visible.leaves {
+            if visible.hidden.contains(leaf.id) { continue }
+            if leaf.path.starts_with("${path}0") { first += 1 }
+            if leaf.path.starts_with("${path}1") { second += 1 }
+        }
+        if first == 0 || second == 0 { continue }
+        let leading = if split.reversed { second } else { first }
+        split.ratio = std.num.clamp(leading.to_f64() / (first + second).to_f64(), 0.1, 0.9)
+        l.branches.insert(path.clone(), split)
+    }
+}

@@ -219,6 +219,7 @@ fn Manager.plan(mut m: Manager, insertion: u32) -> Map<u32, macos.Rect> needs { 
             let area: Option<InsertionArea> = if space.settings.smart && space.settings.layout == "dwindle" {
                 .Some(InsertionArea { screen: d.usable, settings: space.settings.clone() })
             } else { .None }
+            if space.settings.layout != "dwindle" { layout.next_split = .None }
             layout.sync_windows(ids, if layout.hidden.contains(insertion) { 0 } else { insertion }, space.settings.split, area)
             let targets = layout.frames(d.usable, space.settings)
             for id in ids {

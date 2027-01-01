@@ -69,6 +69,11 @@ fn Tree.valid(t: Tree) -> bool {
             if !(split.ratio >= 0.1 && split.ratio <= 0.9) { return false }
         }
     }
+    let grouped = Set.new<u32>()
+    for group in t.stacks {
+        if group.len() < 2 { return false }
+        for id in group { if !ids.contains(id) || !grouped.insert(id) { return false } }
+    }
     true
 }
 
@@ -94,7 +99,7 @@ fn Manager.restore_session(mut m: Manager, state: Session) {
                 if owner.manual is .Some(value) { m.manual.insert(w.id, value) }
             }
             if ids.is_empty() { continue }
-            let tree = Layout { leaves: saved.tree.leaves.clone(), branches: saved.tree.branches.clone() }
+            let tree = Layout { stacks: saved.tree.stacks.clone(), leaves: saved.tree.leaves.clone(), branches: saved.tree.branches.clone() }
             tree.sync(ids, 0, settings.split)
             mode.apply(mut m.spaces[index].settings)
             m.spaces[index].settings.placement = saved.placement.clone()

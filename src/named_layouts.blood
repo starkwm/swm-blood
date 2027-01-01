@@ -1,0 +1,115 @@
+namespace swm
+
+// A name is a key in a single file, never part of a filesystem path.
+@derive(std.Json)
+struct LayoutBook {
+    version: u64
+    entries: Map<str, Revision> = Map.new()
+}
+
+fn LayoutBook.read(path: str) -> LayoutBook needs { std.sys.Fs } fails { Error } {
+    if !(std.sys.Fs.exists(path) ?? fail .Message("Cannot inspect saved layouts.")) {
+        return LayoutBook { version: 1 }
+    }
+    let book: Option<LayoutBook> = try {
+        let data = std.sys.Fs.read_regular_bounded_nofollow(path, SESSION_MAX)?
+        std.json.decode<LayoutBook>(data.to_str()?)?
+    }
+    let .Some(saved) = book else { fail .Message("Cannot read saved layouts.") }
+    if saved.version != 1 { fail .Message("Unsupported saved layout version.") }
+    saved.clone()
+}
+
+fn LayoutBook.write(book: LayoutBook, path: str) needs { std.sys.Fs } fails { Error } {
+    let text = std.json.encode(book)
+    if text.len() > SESSION_MAX { fail .Message("Saved layouts exceed the size limit.") }
+    if (try std.sys.Fs.write_atomic(path, std.bytes.of_str(text))) is .Err(_) {
+        fail .Message("Cannot write saved layouts.")
+    }
+}
+
+fn Layout.visible_ids(l: Layout) -> Vec<u32> {
+    let ids: Vec<u32> = []
+    for leaf in l.leaves { if !l.hidden.contains(leaf.id) { ids.push(leaf.id) } }
+    ids
+}
+
+fn Manager.snapshot_layout(m: Manager) -> Revision fails { Error } {
+    let display = m.current_display()
+    let space = m.spaces[m.space_index(m.display(display)?.current)?]
+    if space.settings.layout != "master" && space.settings.layout != "dwindle" { fail .Message("Choose master or dwindle first.") }
+    let layout = space.layouts.get(display) ?? Layout {}
+    let ids = layout.visible_ids()
+    if ids.is_empty() { fail .Message("No visible tiles to save.") }
+    layout.sync(ids, 0, space.settings.split)
+    let saved = layout.revision(space.settings)
+    if !saved.tree.valid() { fail .Message("Cannot save this split tree.") }
+    saved
+}
+
+// Keep surviving IDs in their saved slots, assigning vacancies in current
+// leaf order. Resolve the entire mapping before changing the live tree.
+fn Manager.recall_layout(mut m: Manager, saved: Revision) fails { Error } {
+    let placements: Vec<str> = ["left","top","right","bottom"]
+    if !saved.tree.valid() || (saved.mode != "master" && saved.mode != "dwindle") || !placements.contains(saved.placement) {
+        fail .Message("Invalid saved layout.")
+    }
+    let display = m.current_display()
+    let index = m.space_index(m.display(display)?.current)?
+    let settings = m.spaces[index].settings.clone()
+    if settings.layout == "float" { fail .Message("Choose a tiled layout first.") }
+    let layout = m.spaces[index].layouts.get(display) ?? Layout {}
+    let ids = layout.visible_ids()
+    if ids.len() != saved.tree.leaves.len() {
+        fail .Message("Saved layout needs ${saved.tree.leaves.len()} visible windows, found ${ids.len()}.")
+    }
+    let available: Vec<u32> = []
+    for id in ids {
+        if !saved.tree.leaves.any({ leaf => leaf.id == id }) { available.push(id) }
+    }
+    let remap = Map.new<u32, u32>()
+    let next: u64 = 0
+    let all = ids.clone()
+    for leaf in layout.leaves { if layout.hidden.contains(leaf.id) { all.push(leaf.id) } }
+    layout.leaves = saved.tree.leaves.clone()
+    layout.branches = saved.tree.branches.clone()
+    layout.stacks = saved.tree.stacks.clone()
+    layout.next_split = .None
+    for leaf in mut layout.leaves {
+        if !ids.contains(leaf.id) {
+            remap.insert(leaf.id, available[next])
+            leaf.id = available[next]
+            next += 1
+        }
+    }
+    for group in mut layout.stacks {
+        for id in mut group { id = remap.get(id) ?? id }
+    }
+    layout.sync(all, 0, settings.split)
+    settings.layout = saved.mode.clone()
+    settings.placement = saved.placement.clone()
+    settings.master = saved.tree.master
+    m.spaces[index].commit_edit(display, move layout, settings)
+}
+
+fn Manager.named_layout(mut m: Manager, path: str, action: str, name: str) -> str needs { std.sys.Fs } fails { Error } {
+    let book = LayoutBook.read(path)?
+    match action {
+        "list" => {
+            let names: Vec<str> = []
+            for key in book.entries.keys_view() { names.push(key.clone()) }
+            names.sort()
+            return std.json.encode(names)
+        }
+        "save" => { book.entries.insert(name.clone(), m.snapshot_layout()?) }
+        "load" => {
+            let .Some(saved) = book.entries.lookup(name) else { fail .Message("Unknown layout '$name'.") }
+            m.recall_layout(saved)?
+            return ""
+        }
+        "remove" => if book.entries.remove(name).is_none() { fail .Message("Unknown layout '$name'.") }
+        _ => fail invalid()
+    }
+    book.write(path)?
+    ""
+}

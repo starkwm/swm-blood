@@ -4,33 +4,42 @@ namespace swm
 // learned constraints. Each reflow projects it against the current desktop.
 @derive(std.Json)
 struct Tree {
+    stacks: Vec<Vec<u32>> = []
     leaves: Vec<Leaf>
     branches: Map<str, Split>
     master: f64
 }
 
 fn Layout.tree(l: Layout, master: f64) -> Tree {
-    Tree { leaves: l.leaves.clone(), branches: l.branches.clone(), master }
+    Tree { stacks: l.stacks.clone(), leaves: l.leaves.clone(), branches: l.branches.clone(), master }
+}
+
+@derive(std.Json)
+struct Revision { mode: str, placement: str, tree: Tree }
+
+fn Layout.revision(l: Layout, s: Settings) -> Revision {
+    Revision { mode: s.layout.clone(), placement: s.placement.clone(), tree: l.tree(s.master) }
 }
 
 struct History {
-    past: Vec<Tree> = []
-    future: Vec<Tree> = []
+    past: Vec<Revision> = []
+    future: Vec<Revision> = []
 }
 
-fn Space.commit_edit(mut s: Space, display: u32, move layout: Layout, master: f64) {
+fn Space.commit_edit(mut s: Space, display: u32, move layout: Layout, settings: Settings) {
     let .Some(previous) = s.layouts.lookup(display) else { return }
-    let changed = previous.leaves != layout.leaves || s.settings.master != master
+    let changed = previous.leaves != layout.leaves || previous.stacks != layout.stacks ||
+        s.settings.master != settings.master || s.settings.layout != settings.layout || s.settings.placement != settings.placement
     for path in previous.branches.keys_view() {
         if previous.branches.lookup(path) != layout.branches.lookup(path) { changed = true; break }
     }
     if !changed { return }
     let history = s.history.remove(display) ?? History {}
     if history.past.len() == 32 { let _ = history.past.try_remove(0) }
-    history.past.push(previous.tree(s.settings.master))
+    history.past.push(previous.revision(s.settings))
     history.future.clear()
     s.history.insert(display, move history)
-    s.settings.master = master
+    s.settings = settings.clone()
     s.layouts.insert(display, move layout)
 }
 
@@ -40,7 +49,7 @@ fn Manager.travel(mut m: Manager, action: str) fails { Error } {
     let index = m.space_index(m.display(display)?.current)?
     let .Some(history) = m.spaces[index].history.lookup(display) else { fail .Message("Nothing to $action.") }
     let .Some(layout) = m.spaces[index].layouts.lookup(display) else { fail invalid() }
-    let current = layout.tree(m.spaces[index].settings.master)
+    let current = layout.revision(m.spaces[index].settings)
     let saved = if action == "undo" {
         history.future.push(move current)
         history.past.pop() ?? fail .Message("Nothing to undo.")
@@ -48,9 +57,13 @@ fn Manager.travel(mut m: Manager, action: str) fails { Error } {
         history.past.push(move current)
         history.future.pop() ?? fail .Message("Nothing to redo.")
     } else { fail invalid() }
-    layout.leaves = move saved.leaves
-    layout.branches = move saved.branches
-    m.spaces[index].settings.master = saved.master
+    layout.leaves = move saved.tree.leaves
+    layout.branches = move saved.tree.branches
+    layout.stacks = move saved.tree.stacks
+    layout.next_split = .None
+    m.spaces[index].settings.layout = move saved.mode
+    m.spaces[index].settings.placement = move saved.placement
+    m.spaces[index].settings.master = saved.tree.master
     m.spaces[index].history.insert(display, move history)
     m.spaces[index].layouts.insert(display, move layout)
 }

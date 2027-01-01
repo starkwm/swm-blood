@@ -1,0 +1,134 @@
+namespace swm
+
+fn tiled_manager() -> Manager needs { Bridge, macos.system.Mac } {
+    let m = fixture()
+    m.spaces[0].settings = Settings { layout: "dwindle", gap: 8 }
+    for id in [43u32,44] {
+        m.windows.push(Window { id, pid: 12, app: "Test", display: 7, spaces: [10], frame: screen() })
+    }
+    let frames = m.plan(0)
+    for w in mut m.windows { w.frame = frames.get(w.id) ?? screen() }
+    m
+}
+
+test "directed insertion waits for a tiled window then yields to normal insertion" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac, macos.fake.Mac } {
+            let m = tiled_manager()
+            m.spaces[0].settings.smart = true
+            m.arrange_tiles("insert", "left")?
+            m.manual.insert(45,true)
+            for id in [45u32,46,47] {
+                m.windows.push(Window { id, pid:13, app:"New", display:7, spaces:[10], frame:screen() })
+                let frames = m.plan(44)
+                if id == 45 { assert !frames.contains(id) }
+                if id == 46 {
+                    assert frames.get(id)?.x == -1000.0 && frames.get(42)?.x == -748.0
+                    assert frames.get(id)?.height == 700.0
+                }
+                if id == 47 { assert m.spaces[0].layouts.get(7)?.next_split.is_none() }
+            }
+            m.arrange_tiles("insert", "up")?
+            m.arrange_tiles("insert", "cancel")?
+            assert m.spaces[0].layouts.get(7)?.next_split.is_none()
+        }
+    }
+}
+
+test "balance counts visible tiles on each side of a reversed split and supports undo" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac, macos.fake.Mac } {
+            let m = tiled_manager()
+            m.edit_layout(m.window(42)?, "swap-split", [])?
+            let before = m.plan(0).get(42)?
+            m.arrange_tiles("balance", "")?
+            let after = m.plan(0).get(42)?
+            assert after.width >= 330.0 && after.width <= 331.0 && after.x > -332.0
+            m.travel("undo")?
+            assert m.plan(0).get(42)? == before
+            m.travel("redo")?
+            assert m.plan(0).get(42)? == after
+            m.spaces[0].settings.layout = "master"
+            m.spaces[0].settings.master = 0.8
+            m.arrange_tiles("balance", "")?
+            assert m.spaces[0].settings.master == 0.5
+        }
+    }
+}
+
+test "a stack shares a constrained tile, cycles focus and releases its original slots" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac, macos.fake.Mac } {
+            let m = tiled_manager()
+            let before = m.plan(0)
+            m.arrange_tiles("stack", "43")?
+            m.minimum.insert(42, macos.Size { width: 650.0, height: 500.0 })
+            let shared = m.plan(0)
+            assert shared.get(42)? == shared.get(43)? && shared.get(42)?.height >= 500.0
+            macos.fake.Control.activate(macos.apps.App { pid:12, name:"Test" })
+            m.arrange_tiles("cycle", "next")?
+            assert m.actions[0].jobs[0].id == 43 && m.actions[0].jobs[0].op == RAISE
+            m.minimum.clear()
+            let previous = m.plan(0)
+            m.edit_layout(m.window(42)?, "swap", ["next"])?
+            let swapped = m.plan(0)
+            assert swapped.get(42)? == previous.get(44)? && swapped.get(43)? == swapped.get(42)?
+            m.travel("undo")?
+            m.windows[1].visible = false
+            let shown = m.plan(0)
+            assert shown.contains(42) && !shown.contains(43)
+            assert (try m.arrange_tiles("cycle","prev")) is .Err(_)
+            m.windows[1].visible = true
+            let _ = m.plan(0)
+            m.arrange_tiles("unstack", "")?
+            assert m.plan(0).get(42)? == before.get(42)?
+            m.travel("undo")?
+            assert m.plan(0).get(42)? == m.plan(0).get(43)?
+            let _ = m.windows.try_remove(1)
+            let _ = m.plan(0)
+            assert m.spaces[0].layouts.get(7)?.stacks.is_empty()
+        }
+    }
+}
+
+test "named layouts remap missing members, reject count changes and leave history reversible" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac, macos.fake.Mac, std.sys.Host } {
+            let dir = "/tmp/swm-layouts-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+            std.sys.Fs.make_dir_all(dir)?
+            defer { let _ = try std.sys.Fs.remove_tree(dir) }
+            let path = "$dir/layouts.json"
+            let m = tiled_manager()
+            m.windows[0].title = "Secret document"
+            m.arrange_tiles("stack", "43")?
+            let _ = m.named_layout(path, "save", "coding")?
+            assert !std.sys.Fs.read_text(path)?.contains("Secret document")
+            let other = tiled_manager()
+            other.spaces[0].settings.layout = "master"
+            other.windows[0].id = 99
+            let original = other.plan(0)
+            assert other.named_layout(path,"list","")? == "[\"coding\"]"
+            let _ = other.named_layout(path,"load","coding")?
+            let restored = other.plan(0)
+            assert restored.get(99)? == restored.get(43)? && restored.get(99)? != restored.get(44)?
+            other.travel("undo")?
+            assert other.spaces[0].settings.layout == "master" && other.plan(0).get(99)? == original.get(99)?
+            other.windows[2].visible = false
+            let before = other.plan(0)
+            assert (try other.named_layout(path,"load","coding")) is .Err(_)
+            assert other.plan(0).get(99)? == before.get(99)?
+            let _ = other.named_layout(path,"remove","coding")?
+            assert other.named_layout(path,"list","")? == "[]"
+            std.sys.write_text(path,"broken")?
+            assert (try other.named_layout(path,"save","coding")) is .Err(_)
+            assert std.sys.Fs.read_text(path)? == "broken"
+        }
+    }
+}
+
+test "legacy session trees load without stacks and reject ambiguous group membership" {
+    let tree = std.json.decode<Tree>(r#"{"leaves":[{"id":42,"path":""}],"branches":{},"master":0.5}"#)?
+    assert tree.valid() && tree.stacks.is_empty()
+    tree.stacks = [[42,42]]
+    assert !tree.valid()
+}

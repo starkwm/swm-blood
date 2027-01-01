@@ -19,7 +19,7 @@ fn Motion.configure(mut motion: Motion, key: str, args: Vec<str>) -> str fails {
     match key {
         "animation-duration" => {
             let seconds = std.num.parse_f64(v) ?? -1.0
-            if !(seconds >= 0.0 && seconds <= 1.0) { fail .Message("Duration must be between 0 and 1.") }
+            if !(seconds >= 0.0 && seconds <= 1.0) { fail .Message("animation-duration must be between 0 and 1 seconds") }
             motion.duration = seconds
         }
         "animation-easing" => {

@@ -123,7 +123,8 @@ fn window_args(key: str, x: std.json.Value, y: std.json.Value) -> Vec<str> fails
 }
 
 fn decode_request(envelope: std.json.Value) -> ipc.message.ControlRequest fails { Error } {
-    if member(envelope, "version").as_u64() != .Some(2) { fail .Message("Expected IPC request version 2.") }
+    let version = member(envelope, "version")
+    if version.as_u64() != .Some(2) { fail .Message("unsupported IPC request version: $version; expected 2") }
     if !member(envelope, "id").is_str() { fail invalid() }
     let cmd = member(envelope, "command")
     let domain = variant(cmd)?

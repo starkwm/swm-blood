@@ -54,32 +54,32 @@ fn Rule.parse(args: Vec<str>) -> Rule needs { Bridge, macos.system.Mac } fails {
     let rule = Rule {}
     for arg in args {
         let eq = arg.find("=") ?? 0
-        if eq == 0 || eq + 1 >= arg.len() { fail invalid() }
+        if eq == 0 || eq + 1 >= arg.len() { fail .Message("invalid rule argument: $arg") }
         let key = arg[0..eq].clone()
         let value = arg[eq + 1..arg.len()].clone()
         let name = if key.ends_with("!") { key[0..key.len() - 1].clone() } else { key.clone() }
-        if rule.properties.contains(name) || rule.properties.contains("$name!") { fail .Message("Duplicate property '$name'.") }
+        if rule.properties.contains(name) || rule.properties.contains("$name!") { fail .Message("duplicate rule argument: $name") }
         match key {
             "app" | "app!" | "title" | "title!" => {
-                if !match_pattern(value, .None) { fail .Message("Invalid pattern '$value'.") }
+                if !match_pattern(value, .None) { fail .Message("invalid rule regex: The value “$value” is invalid.") }
                 if name == "app" { rule.app = .Some(value.clone()) } else { rule.title = .Some(value.clone()) }
             }
             "bundle-id" | "bundle-id!" => {}
-            "grid" => validate_grid(value)?
-            "space" => { let _ = number(value)? }
-            "display" => if !valid_uuid(value) { let _ = number(value)? }
-            "manage" | "remember" => if value != "on" && value != "off" { fail invalid() }
+            "grid" => if (try validate_grid(value)) is .Err(_) { fail .Message("invalid rule grid: $value") }
+            "space" => if (try number(value)) is .Err(_) { fail .Message("invalid rule space: $value") }
+            "display" => if !valid_uuid(value) && (try number(value)) is .Err(_) { fail .Message("invalid rule display: $value") }
+            "manage" | "remember" => if value != "on" && value != "off" { fail .Message("invalid rule $key value: $value") }
             "label" => {
                 let numeric: Option<i64> = try std.num.parse_i64(value)
                 if numeric.is_some() { fail .Message("rule label must not be an integer") }
             }
-            _ => fail .Message("Unsupported rule property '$key'.")
+            _ => fail .Message("invalid rule argument: $arg; expected key=value with one of label, app, app!, title, title!, bundle-id, bundle-id!, manage, grid, display, space, remember")
         }
         rule.properties.insert(key, value)
     }
-    if rule.properties.contains("space") && rule.properties.contains("display") { fail invalid() }
+    if rule.properties.contains("space") && rule.properties.contains("display") { fail .Message("rule accepts display or space, not both") }
     if !rule.properties.contains("manage") && !rule.properties.contains("space") &&
-        !rule.properties.contains("remember") && !rule.properties.contains("display") && !rule.properties.contains("grid") { fail .Message("Expected a rule action.") }
+        !rule.properties.contains("remember") && !rule.properties.contains("display") && !rule.properties.contains("grid") { fail .Message("rule requires manage, grid, display, or space") }
     rule
 }
 
@@ -89,7 +89,7 @@ fn Manager.rule(mut m: Manager, action: str, args: Vec<str>) -> str needs { Brid
             let rule = Rule.parse(args)?
             if rule.properties.lookup("label") is .Some(label) {
                 for existing in m.rules {
-                    if existing.properties.lookup("label") == .Some(label.clone()) { fail .Message("Duplicate label.") }
+                    if existing.properties.lookup("label") == .Some(label.clone()) { fail .Message("rule label already exists: $label") }
                 }
             }
             m.rules.push(move rule)
@@ -102,7 +102,7 @@ fn Manager.rule(mut m: Manager, action: str, args: Vec<str>) -> str needs { Brid
                     kept.push(m.rules[i].clone())
                 }
             }
-            if kept.len() == m.rules.len() { fail .Message("Rule not found.") }
+            if kept.len() == m.rules.len() { fail .Message("rule not found: ${args[0]}") }
             m.rules = move kept
         }
         "clear" => {
@@ -113,7 +113,12 @@ fn Manager.rule(mut m: Manager, action: str, args: Vec<str>) -> str needs { Brid
             if !args.is_empty() { fail invalid() }
             let rows: Vec<str> = []
             for i in 0..m.rules.len() {
-                let json = std.json.encode(m.rules[i].properties)
+                let keys: Vec<str> = []
+                for key in m.rules[i].properties.keys_view() { keys.push(key.clone()) }
+                keys.sort()
+                let sorted = Map.new<str, str>()
+                for key in keys { sorted.insert(key.clone(), m.rules[i].properties.get(key) ?? "") }
+                let json = std.json.encode(sorted)
                 rows.push("{\"index\":${i + 1},\"rule\":$json}")
             }
             return "[${std.text.join(rows, ",")}]"

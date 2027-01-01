@@ -249,9 +249,9 @@ fn Manager.geometry(m: Manager, w: Window, action: str, move args: Vec<str>) -> 
 }
 
 fn Manager.focus_window(mut m: Manager, w: Window) needs { macos.system.Mac, macos.apps.Apps } fails { Error } {
-    if w.cached || !w.has_ax { fail .Message("Window is awaiting Accessibility.") }
-    if w.minimized { fail .Message("Window is minimized.") }
-    if !macos.apps.Apps.activate(w.pid) { fail .Internal("Cannot activate application.") }
+    if w.cached || !w.has_ax || !macos.apps.Apps.activate(w.pid) {
+        fail .Internal("could not focus window: ${w.id}")
+    }
     m.enqueue([mutation(w, w.frame, RAISE)?])?
 }
 

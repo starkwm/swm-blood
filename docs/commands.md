@@ -89,6 +89,7 @@ When restoration or an app memory rule is enabled, swm checks for changes every 
 
 ```fish
 swm window focus next
+swm window focus 123
 swm window warp recent
 swm window minimize
 swm window unminimize 123
@@ -101,6 +102,8 @@ swm window move --space 2
 swm display focus prev
 swm space activate 2
 ```
+
+Explicit focus by window ID or `recent` asks the application to focus the window even if minimized. The application can refuse. Use `swm window unminimize 123` to request restoration explicitly. Directional focus and cycling skip minimized windows.
 
 Focus by ID, recent, master, next, prev, left, right, up or down. When several tiles share the nearest edge, directional focus prefers the window you just left. For example, move left from the bottom of a stack to the master, then right to return to the same tile. Directional swaps and pointer warps still use geometry alone. Warp moves the pointer. Minimize and unminimize accept a window ID or recent. Display focus accepts an index, first, last, next, prev, recent, mouse or a direction.
 

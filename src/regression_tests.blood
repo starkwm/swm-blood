@@ -276,3 +276,27 @@ test "reconciliation sorts new IDs and inserts beside focus without resetting sw
     l.sync([20,40,70,80], 40, 0.5)
     assert l.leaves[0].id == 80 && l.leaves[3].id == 40
 }
+
+test "explicit focus asks Accessibility about minimized windows without restoring them" {
+    provide { std.Unsafe } {
+        provide { Native, Focus, macos.fake.Mac, macos.system.Mac } {
+            let m = fixture()
+            m.windows[0].minimized = true
+            m.windows[0].visible = false
+            m.recent = 42
+            let .Err(e) = try m.command("focus", ["42"]) else { assert false; return }
+            assert e.code() == "internalError" && e.message() == "could not focus window: 42"
+            assert m.actions.is_empty()
+            macos.fake.Control.activate(macos.apps.App { pid: 11, name: "Finder" })
+            m.command("focus", ["42"])?
+            m.command("focus", ["recent"])?
+            assert macos.fake.Control.activations() == [11,11]
+            assert m.actions.len() == 2
+            for action in m.actions {
+                assert action.jobs.len() == 1 && action.jobs[0].op == RAISE && action.jobs[0].id == 42
+            }
+            assert m.windows[0].minimized
+            assert (try m.command("warp", ["42"])) is .Err(_)
+        }
+    }
+}

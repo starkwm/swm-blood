@@ -12,6 +12,17 @@ Run `blood test -k replay` to exercise the planner without Accessibility or live
 
 `make parity` runs the same fixture through the Swift tiling model in the disposable checkout. Both models must match every expected frame. Blood-only replays cover native tab changes, ambiguous observations and temporary changes of split direction.
 
+## Recorded Swift behaviour
+
+Two fixtures store what the Swift implementation did. `make test` compares Blood with them, so this coverage needs no Swift checkout.
+
+- [replies.json](../tests/fixtures/replies.json) holds requests and the replies from a Swift daemon on a simulated desktop with two Spaces and no windows. Blood answers the same requests over a real control socket.
+- [edits.json](../tests/fixtures/edits.json) holds layout commands. Each step records whether Swift accepted the command, the window order and every frame.
+
+`make parity` replays both fixtures through Swift and fails if the stored results are out of date. To add a case, append an object with only a `command` and run `python3 tools/compare.py --update`. That rewrites the stored results from Swift, so review the diff before committing.
+
+Replies to commands on real windows, queries and Space changes are not recorded. They depend on the live desktop.
+
 Run `env SWM_LIVE=1 make test` to include the read-only desktop snapshot and display link checks on macOS. These checks do not move windows or send input.
 
 ## Manual desktop checks

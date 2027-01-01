@@ -6,6 +6,7 @@ import shlex
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 
 from cli_extensions import PAGES, extend_completion, extend_help
@@ -169,6 +170,45 @@ def compare(reference):
         print(f"{len(CASES)} Swift and Blood requests and outputs matched")
 
 
+def replay_recording(root, name, test):
+    """Run a fixture through Swift and check the stored results, or store them with --update."""
+    fixture = Path("tests/fixtures") / name
+    output = root / name
+    subprocess.run(["swift", "test", "--skip-build", "--filter", test], cwd=root, check=True,
+                   env=dict(os.environ, SWM_REPLAY=str(fixture.resolve()), SWM_RECORD=str(output)))
+    actual = json.loads(output.read_text())
+    if "--update" in sys.argv:
+        lines = (json.dumps(step, sort_keys=True) for step in actual)
+        fixture.write_text("[\n" + ",\n".join(lines) + "\n]\n")
+        return
+    expected = json.loads(fixture.read_text())
+    assert len(actual) == len(expected), name
+    for i, (swift, stored) in enumerate(zip(actual, expected), 1):
+        assert swift == stored, (name, i, swift, stored)
+    print(f"{len(actual)} steps in {name} matched")
+
+
+def capture_replies(reference):
+    """Keep the stored requests in step with what the Swift client sends."""
+    path = Path("tests/fixtures/replies.json")
+    steps = json.loads(path.read_text())
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp, socket.socket(socket.AF_UNIX) as server:
+        server.bind(f"{tmp}/test.sock")
+        server.listen()
+        server.settimeout(3)
+        for i, step in enumerate(steps):
+            if "command" not in step:
+                continue
+            request, _ = capture(reference, server, step["command"])
+            request.pop("transaction", None)
+            request["id"] = f"request-{i + 1}"
+            if "--update" in sys.argv:
+                step["request"] = request
+            assert step["request"] == request, (step, request)
+    if "--update" in sys.argv:
+        path.write_text(json.dumps(steps))
+
+
 def integration(root):
     swift = root / ".build/debug/swm"
     blood = Path.cwd() / "swm"
@@ -284,9 +324,15 @@ if CommandLine.arguments.dropFirst().first == "--snapshot" {
 }"""))
         tests = root / "Tests/SwmCoreTests"
         shutil.copy("tools/ReplayTests.swift", tests)
-        subprocess.run(["swift", "build"], cwd=root, check=True)
+        shutil.copy("tools/ReplyTests.swift", root / "Tests/SwmLibTests")
+        subprocess.run(["swift", "build", "--build-tests"], cwd=root, check=True)
         replay = Path("tests/fixtures/dwindle.json").resolve()
-        subprocess.run(["swift", "test", "--filter", "bloodLayoutReplay"], cwd=root,
+        subprocess.run(["swift", "test", "--skip-build", "--filter", "bloodLayoutReplay"], cwd=root,
                        env=dict(os.environ, SWM_REPLAY=str(replay)), check=True)
+        capture_replies(root / ".build/debug/swm")
+        replay_recording(root, "replies.json", "bloodReplyReplay")
+        replay_recording(root, "edits.json", "bloodEditReplay")
+        if "--update" in sys.argv:
+            sys.exit()
         compare(root / ".build/debug/swm")
         integration(root)

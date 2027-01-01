@@ -54,6 +54,64 @@ test "Swift parity replays dwindle insertion, minimization, restoration and clos
     }
 }
 
+@derive(std.Json)
+priv struct EditStep {
+    command: Vec<str>
+    ok: bool
+    order: Vec<u32>
+    frames: Vec<Vec<f64>>
+}
+
+test "Swift parity replays swaps, split edits, floats and layout changes" {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, Native, Bridge, macos.system.Mac } {
+            let m = desktop()
+            m.displays[0].frame = macos.Rect { x: 0.0, y: 0.0, width: 1024.0, height: 768.0 }
+            m.displays[0].usable = m.displays[0].frame
+            m.spaces[0].settings = Settings { preserve: true }
+            let steps = std.json.decode<Vec<EditStep>>(std.sys.Fs.read_text("tests/fixtures/edits.json")?)?
+            assert !steps.is_empty()
+            let failures: Vec<str> = []
+            for i in 0..steps.len() {
+                let step = steps[i]
+                let action = step.command[0]
+                let id = (std.num.parse_u64(step.command[1]) ?? 0).to_u32()
+                let rest = step.command.slice(2, step.command.len())
+                let ok = true
+                if action == "layout" { let _ = m.configure("layout", [step.command[1].clone(), "--space", "1"])? }
+                else if action == "open" || action == "close" || action == "focus" || action == "minimize" || action == "restore" {
+                    let windows: Vec<Window> = []
+                    for item in m.windows {
+                        let w = item.clone()
+                        if w.id == id {
+                            if action == "close" { continue }
+                            w.minimized = action == "minimize"
+                        }
+                        windows.push(move w)
+                    }
+                    if action == "open" { windows.push(tile(id, macos.Rect { x: id.to_f64() * 100.0, y: 0.0, width: 300.0, height: 200.0 })) }
+                    let _ = m.replay(move windows, if action == "open" || action == "focus" { id } else { m.focus }, false)
+                } else if action == "float" { ok = (try m.set_float(["--window", "$id", rest[0].clone()])) is .Ok(_) }
+                else { ok = (try m.edit_layout(m.window(id)?, action, rest)) is .Ok(_) }
+                let frames = m.plan(m.focus)
+                let order: Vec<u32> = []
+                if m.spaces[0].layouts.lookup(7) is .Some(l) { for leaf in l.leaves { order.push(leaf.id) } }
+                let label = "step ${i + 1} ${std.text.join(step.command, " ")}"
+                if ok != step.ok { failures.push("$label: accepted $ok") }
+                if order != step.order { failures.push("$label: order $order, Swift ${step.order}") }
+                if frames.len() != step.frames.len() { failures.push("$label: ${frames.len()} frames") }
+                for f in step.frames {
+                    let expected = macos.Rect { x: f[1], y: f[2], width: f[3], height: f[4] }
+                    let .Some(actual) = frames.lookup(f[0].to_u32()) else { failures.push("$label: no frame for ${f[0].to_u32()}"); continue }
+                    if actual != expected { failures.push("$label: window ${f[0].to_u32()} at ${actual.x},${actual.y},${actual.width},${actual.height}") }
+                }
+            }
+            for failure in failures { std.sys.Stdio.eprintln(failure) }
+            assert failures.is_empty()
+        }
+    }
+}
+
 test "replay keeps the original split and float override through native tab switches" {
     provide { std.Unsafe } {
         provide { Bridge, macos.system.Mac } {

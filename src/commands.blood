@@ -200,7 +200,7 @@ fn Manager.edit_layout(mut m: Manager, w: Window, action: str, args: Vec<str>) f
             split.ratio = ratio(args[0], split.ratio)?
         } else {
             if !args.is_empty() { fail invalid() }
-            if action == "swap-split" { split.reversed = !split.reversed }
+            if action == "swap-split" { l.swap_children(path) }
             else {
                 if !s.preserve { fail layout_error(w.id, action, args) }
                 split.vertical = .Some(!(split.vertical ?? false))

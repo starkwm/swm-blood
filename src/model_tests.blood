@@ -236,9 +236,9 @@ test "Space moves fit cross-display windows and require exclusive destination me
         assert t.frame == .Some(r)
         let target = skylight.types.SpaceId { value: 20 }
         skylight.fake.Control.set_window_spaces(42, [target, skylight.types.SpaceId { value: 10 }])
-        assert !t.confirmed()
+        assert !t.confirmed()?
         skylight.fake.Control.set_window_spaces(42, [target])
-        assert t.confirmed()
+        assert t.confirmed()?
     }
 }
 
@@ -337,5 +337,30 @@ test "display links wake the main loop with a bounded presentation time" {
             assert (link.consume() ?? 0) >= start
             assert link.consume().is_none()
         }
+    }
+}
+
+test "activation follows live Space order and fails when a pending target disappears" {
+    provide { skylight.fake.Spaces } {
+        let a = skylight.types.SpaceId { value: 20 }
+        let b = skylight.types.SpaceId { value: 10 }
+        let d = skylight.types.DisplaySpaces {
+            id: skylight.types.DisplayId { value: "A" }, current_space_id: .Some(b)
+            spaces: [skylight.types.Space { id: a, kind: .Desktop }, skylight.types.Space { id: b, kind: .Desktop }]
+        }
+        skylight.fake.Control.set_displays([d.clone()])
+        assert (try activation(1)) is .Err(_)
+        skylight.fake.Control.set_active_space(.Some(b))
+        let plan = activation(1)?
+        assert plan.transfer.target == 20 && plan.hide == [10] && !plan.current
+        assert !plan.transfer.confirmed()?
+        assert activation(2)?.current
+        d.current_space_id = .Some(a)
+        skylight.fake.Control.set_displays([d.clone()])
+        assert plan.transfer.confirmed()?
+        d.id.value = "B"
+        skylight.fake.Control.set_displays([d])
+        let .Err(e) = try plan.transfer.confirmed() else { assert false; return }
+        assert e.code() == "internalError" && e.message().contains("disappeared")
     }
 }

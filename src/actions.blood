@@ -70,7 +70,7 @@ fn Manager.pump(mut m: Manager, socket: ipc.service.Socket) needs { Native, maco
         }
         if done || expired {
             if action.receipt is .Some(reply) {
-                if reply.transfer is .Some(t) && !t.confirmed() { ok = false }
+                if reply.transfer is .Some(t) && !(t.confirmed() ?? false) { ok = false }
                 let response = if ok { ipc.message.ControlResponse.success() }
                     else { ipc.message.ControlResponse.failure(if expired { "Window action timed out." } else { "Window action failed." }) }
                 ipc.service.ControlSocket.reply(socket, reply.id, wire_reply(reply.wire_id, response, "internalError"))

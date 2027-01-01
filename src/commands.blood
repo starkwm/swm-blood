@@ -198,7 +198,7 @@ fn Manager.edit_layout(mut m: Manager, w: Window, action: str, args: Vec<str>) f
         }
         l.branches.insert(path, split)
     }
-    m.spaces[index].layouts.insert(w.display, l)
+    m.spaces[index].commit_edit(w.display, move l, s.master)
 }
 
 fn transfer(r: macos.Rect, src: macos.Rect, dst: macos.Rect) -> macos.Rect {

@@ -180,3 +180,18 @@ test "nested split swaps carry ratios and cycle order through a root swap" {
         }
     }
 }
+
+test "directional swaps follow the plan while observed frames lag or stay unchanged" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            let m = tiled_manager()
+            let initial = m.plan(0)
+            for w in mut m.windows { w.frame = screen() }
+            m.edit_layout(m.window(43)?, "swap", ["down"])?
+            assert m.plan(0).get(43)? == initial.get(44)?
+            m.edit_layout(m.window(43)?, "swap", ["up"])?
+            assert m.plan(0).get(43)? == initial.get(43)?
+            assert (try m.edit_layout(m.window(43)?, "swap", ["up"])) is .Err(_)
+        }
+    }
+}

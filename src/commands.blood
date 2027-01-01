@@ -144,9 +144,16 @@ fn Manager.neighbour(m: Manager, w: Window, target: str, mode: Navigation) -> Wi
         if m.spaces[i].settings.layout != "master" || ids.is_empty() { fail .Message("window is not in a master layout: ${w.id}") }
         return m.window(ids[0])?
     }
+    if mode == .Tiled {
+        let frames = layout.frames(m.display(w.display)?.usable, m.spaces[i].settings)
+        let .Some(origin) = frames.lookup(layout.anchor(w.id)) else { fail invalid() }
+        for id in ids {
+            if frames.lookup(id) is .Some(frame) { candidates.push(Candidate { id, frame }) }
+        }
+        return m.window(nearest(origin, target, candidates)?)?
+    }
     for other in m.windows {
         if !other.visible || other.minimized { continue }
-        if mode == .Tiled && !ids.contains(other.id) { continue }
         candidates.push(Candidate { id: other.id, frame: other.frame })
     }
     if target == "next" || target == "prev" { return m.cycled(w.id, target, false)? }

@@ -10,6 +10,7 @@ struct Reload {
 }
 
 struct Daemon {
+    layout_path: str = ""
     configuring: bool = false
     journal: Journal = Journal {}
     pending: Vec<Confirmation> = []
@@ -115,7 +116,7 @@ fn Daemon.refresh(mut d: Daemon) needs {
 }
 
 fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str needs { std.Unsafe, Focus,
-    std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.apps.Apps, skylight.spaces.Spaces,
+    std.sys.Fs, std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.apps.Apps, skylight.spaces.Spaces,
 } fails { Error } {
     let args = request.arguments
     if request.command == "doctor" && args.is_empty() { return d.journal.report(macos.system.uptime_ns()) }
@@ -133,6 +134,20 @@ fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str ne
     let rest = args.slice(1, args.len())
     let message = ""
     match request.command {
+        "layout" | "scratchpad" => {
+            if action != "list" && (!d.dragging.is_empty() || d.reload.is_some()) { fail .Message("Layout is busy.") }
+            let value = rest.get_cloned(0) ?? ""
+            if request.command == "scratchpad" {
+                message = d.model.scratchpad(action, value)?
+                if action != "add" && action != "remove" { return message }
+            } else if action == "list" || action == "save" || action == "load" || action == "remove" {
+                message = d.model.named_layout(d.layout_path, action, value)?
+                if action != "load" { return message }
+            } else {
+                d.model.arrange_tiles(action, value)?
+                if action == "insert" || action == "cycle" { return "" }
+            }
+        }
         "query" => {
             if action == "windows" || action == "window" { return d.model.query_snapshot(action, rest, window_info())? }
             return d.model.query(action, rest)?
@@ -206,7 +221,7 @@ fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str ne
 }
 
 fn Daemon.poll(mut d: Daemon, socket: ipc.service.Socket, delay: u64) needs { std.Unsafe, Focus,
-    std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.apps.Apps, macos.windows.Windows,
+    std.sys.Fs, std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.apps.Apps, macos.windows.Windows,
     skylight.windows.Windows, skylight.spaces.Spaces, ipc.service.ControlSocket,
 } fails { Error } {
     d.confirm(socket)
@@ -220,8 +235,12 @@ fn Daemon.poll(mut d: Daemon, socket: ipc.service.Socket, delay: u64) needs { st
                 let code = "invalidRequest"
                 let response = try {
                     let request = decode_request(envelope)?
-                    if request.command == "window" || request.command == "display" || request.command == "query" || request.command == "undo" || request.command == "redo" { d.refresh()? }
-                    if request.command == "window" || request.command == "display" {
+                    let layout = request.command == "layout"
+                    let fresh = request.command == "scratchpad" || (layout && !request.arguments.is_empty() &&
+                        request.arguments[0] != "list" && request.arguments[0] != "remove")
+                    if fresh || request.command == "window" || request.command == "display" || request.command == "query" ||
+                        request.command == "undo" || request.command == "redo" { d.refresh()? }
+                    if request.command == "window" || request.command == "display" || request.command == "scratchpad" || layout {
                         let action = if request.arguments.contains("--display") { "display" }
                             else { request.arguments.get_cloned(0) ?? "" }
                         d.model.receipt = .Some(Receipt { id, wire_id: wire_id.clone(), action })
@@ -249,7 +268,7 @@ fn Daemon.poll(mut d: Daemon, socket: ipc.service.Socket, delay: u64) needs { st
 }
 
 fn Daemon.startup(mut d: Daemon, socket: ipc.service.Socket, config: str, signals: std.sys.SignalWatcher) needs { std.Unsafe, Focus,
-    std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.apps.Apps, macos.windows.Windows,
+    std.sys.Fs, std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.apps.Apps, macos.windows.Windows,
     skylight.windows.Windows, skylight.spaces.Spaces, ipc.service.ControlSocket, std.sys.Process, std.sys.Env, std.sys.Signals,
 } fails { Error } {
     let cmd = script(config)?
@@ -294,7 +313,7 @@ fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
     defer macos.apps.Apps.unobserve(l)
     let watches = Vec.new_linear<Watch>()
     defer stop_watches(move watches, l)
-    let d = Daemon { model: Manager { level: level.clone() } }
+    let d = Daemon { layout_path: "$path.layouts.json", model: Manager { level: level.clone() } }
     defer d.model.stop_writes()
     defer d.model.discard_reads()
     d.refresh()?

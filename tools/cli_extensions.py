@@ -3,7 +3,7 @@ import re
 
 COMMANDS = {
     "doctor": "Report persistent window arrangement problems.",
-    "undo": "Undo the last tiled swap or split edit.",
+    "undo": "Undo the last tiled layout edit.",
     "redo": "Reapply the last undone tiled edit.",
 }
 SWITCHES = {
@@ -68,6 +68,111 @@ OPTIONS:
 """
 
 
+GROUPS = {
+    "layout": "Arrange tiles and manage saved layouts.",
+    "scratchpad": "Manage named floating windows.",
+}
+ACTIONS = {
+    "layout": {
+        "insert": ("side", "Place the next dwindle tile beside the focused tile, or cancel."),
+        "balance": ("", "Balance visible dwindle tiles or reset the master split to half."),
+        "stack": ("target", "Share the target tile with the focused window."),
+        "unstack": ("", "Return the focused window to its own tile."),
+        "cycle": ("direction", "Focus another visible window in this stack."),
+        "save": ("name", "Save or replace a layout for the visible tiles."),
+        "load": ("name", "Recall a layout with the same visible window count."),
+        "list": ("", "Print saved layout names as JSON."),
+        "remove": ("name", "Delete a saved layout."),
+    },
+    "scratchpad": {
+        "add": ("name", "Float the focused window under a name until removed or closed."),
+        "show": ("name", "Restore and focus the window on its Space."),
+        "hide": ("name", "Minimize the window."),
+        "toggle": ("name", "Hide a visible window or show a hidden one."),
+        "list": ("", "Print scratchpad names and window IDs as JSON."),
+        "remove": ("name", "Release the window and restore its previous floating policy."),
+    },
+}
+VALUES = {
+    "side": "left right up down cancel",
+    "target": "left right up down recent",
+    "direction": "next prev",
+}
+ARGUMENTS = {
+    "name": "A nonempty name of up to 128 bytes without a leading dash.",
+    "side": "Insertion side.",
+    "target": "Direction, recent, or window ID on this display and Space.",
+    "direction": "Cycle direction.",
+}
+for group, actions in ACTIONS.items():
+    rows = "".join(f"  {verb:<24}{desc}\n" for verb, (_, desc) in actions.items())
+    PAGES[group] = f"""OVERVIEW: {GROUPS[group]}
+
+USAGE: swm {group} <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+{rows}
+  See 'swm help {group} <subcommand>' for detailed help.
+"""
+    for verb, (arg, desc) in actions.items():
+        usage = f"swm {group} {verb}"
+        if arg:
+            usage += f" <{arg}>\n\nARGUMENTS:\n  {f'<{arg}>':<24}{ARGUMENTS[arg]}"
+            if arg in ("side", "direction"):
+                usage += f" (values: {', '.join(VALUES[arg].split())})"
+        PAGES[f"{group} {verb}"] = f"""OVERVIEW: {desc}
+
+USAGE: {usage}
+
+OPTIONS:
+  -h, --help              Show help information.
+"""
+
+
+def group_completions(shell, text):
+    def template(name):
+        return re.search(rf"^_swm_{name}\(\) \{{.*?^\}}\n", text, re.M | re.S)[0]
+
+    blocks = []
+    for group, actions in ACTIONS.items():
+        root = template("rule").replace("_swm_rule", f"_swm_{group}")
+        for sep in (" ", "|"):
+            root = root.replace(sep.join(("add", "list", "remove", "clear")), sep.join(actions))
+        if shell == "zsh":
+            rows = "".join(f"            '{verb}:{desc}'\n" for verb, (_, desc) in actions.items())
+            root = re.sub(r"^            '.*?\n(?=        \))", rows, root, flags=re.M | re.S)
+        blocks.append(root)
+        for verb, (arg, _) in actions.items():
+            source = "window_warp" if arg in VALUES else "rule_remove" if arg else "rule_list"
+            block = template(source).replace(f"_swm_{source}", f"_swm_{group}_{verb}")
+            if arg in VALUES:
+                sep = r"'$'\n''" if shell == "bash" else "' '"
+                block = block.replace(sep.join(VALUES["target"].split()), sep.join(VALUES[arg].split()))
+                block = block.replace(":target:", f":{arg}:")
+            elif arg:
+                block = block.replace(":rule:", f":{arg}:")
+            blocks.append(block)
+    return text.replace(template("rule"), "\n".join([*blocks, template("rule")]))
+
+
+def fish_groups(text):
+    cases, lines = [], []
+    for group, actions in ACTIONS.items():
+        cases.append(f"        case '{group}'\n            __swm_parse_subcommand 0 'h/help'\n            switch $unparsed_tokens[1]\n")
+        for verb, (arg, desc) in actions.items():
+            cases.append(f"            case '{verb}'\n                __swm_parse_subcommand {int(bool(arg))} 'h/help'\n")
+            lines.append(f"""complete -c 'swm' -n '__swm_should_offer_completions_for_positional "swm {group}" -eq 1' -fa '{verb}' -d '{desc}'""")
+            lines.append(f"""complete -c 'swm' -n '__swm_should_offer_completions_for_flags_or_options "swm {group} {verb}" h help' -s 'h' -l 'help' -d 'Show help information.'""")
+            if arg in VALUES:
+                lines.append(f"""complete -c 'swm' -n '__swm_should_offer_completions_for_positional "swm {group} {verb}" -eq 1' -fka '{VALUES[arg]}'""")
+        cases.append("            end\n")
+    text = text.replace("        case 'rule'", "".join(cases) + "        case 'rule'")
+    return text.replace("complete -c ", "\n".join(lines) + "\ncomplete -c ", 1)
+
+
 def extend_help(key, text):
     if key == "rule add":
         return text.replace(
@@ -78,6 +183,7 @@ def extend_help(key, text):
         return text
     if not key:
         controls = "".join(f"  {name:<24}{COMMANDS[name]}\n" for name in ("undo", "redo"))
+        controls += "".join(f"  {name:<24}{desc}\n" for name, desc in GROUPS.items())
         text = text.replace("\nCONFIGURE SUBCOMMANDS:", controls + "\nCONFIGURE SUBCOMMANDS:")
     commands = {**LIMITS, **SWITCHES} if key else {"doctor": COMMANDS["doctor"]}
     rows = "".join(f"  {name:<{26 if key else 24}}{description}\n" for name, description in commands.items())
@@ -86,7 +192,8 @@ def extend_help(key, text):
 
 def extend_completion(shell, text):
     # Copy the argument shapes of the corresponding Swift commands.
-    templates = [("rule_list", COMMANDS), ("config_gap", LIMITS), ("config_preserve-split", SWITCHES)]
+    top = {**COMMANDS, **GROUPS}
+    templates = [("rule_list", top), ("config_gap", LIMITS), ("config_preserve-split", SWITCHES)]
     if shell == "fish":
         lines = []
         for line in text.splitlines(keepends=True):
@@ -95,28 +202,28 @@ def extend_completion(shell, text):
                     lines.append(f"        case '{name}'\n            __swm_parse_subcommand 0 'h/help'\n")
             for template, commands in templates:
                 path = template.replace("_", " ")
-                anchor = "query" if commands is COMMANDS else path.split()[-1]
-                if commands is not COMMANDS and f"case '{anchor}'" in line:
+                anchor = "query" if commands is top else path.split()[-1]
+                if commands is not top and f"case '{anchor}'" in line:
                     line = line.rstrip() + "".join(f" '{key}'" for key in commands) + "\n"
                 if f"-fa '{anchor}' -d" in line:
                     for key, desc in commands.items():
                         lines.append(line.split("-fa ")[0] + f"-fa '{key}' -d '{desc}'\n")
                 if f'"swm {path}"' in line:
-                    prefix = "" if commands is COMMANDS else "config "
+                    prefix = "" if commands is top else "config "
                     lines.extend(line.replace(f'{path}"', f'{prefix}{key}"') for key in commands)
             lines.append(line)
-        return "".join(lines)
+        return fish_groups("".join(lines))
 
     for sep in (" ", "|"):
-        text = text.replace(f"query{sep}help", sep.join(("query", *COMMANDS, "help")))
+        text = text.replace(f"query{sep}help", sep.join(("query", *top, "help")))
         text = text.replace(f"gap{sep}padding", sep.join(("gap", *LIMITS, *SWITCHES, "padding")))
     for template, commands in templates:
         block = re.search(rf"^_swm_{template}\(\) \{{.*?^\}}\n", text, re.M | re.S)[0]
-        prefix = "" if commands is COMMANDS else "config_"
-        copies = [block.replace(f"_swm_{template}", f"_swm_{prefix}{key}") for key in commands]
+        prefix = "" if commands is top else "config_"
+        copies = [block.replace(f"_swm_{template}", f"_swm_{prefix}{key}") for key in commands if key not in GROUPS]
         text = text.replace(block, "\n".join([block, *copies]))
         if shell == "zsh":
             anchor = template.split("_")[-1] if prefix else "query"
             rows = "".join(f"            '{key}:{desc}'\n" for key, desc in commands.items())
             text = text.replace(f"            '{anchor}:", rows + f"            '{anchor}:")
-    return text
+    return group_completions(shell, text)

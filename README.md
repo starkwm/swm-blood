@@ -61,7 +61,9 @@ Run `./swm reload` to reread the default file, or `./swm reload --config PATH` f
 
 To keep your layout across daemon restarts, add `swm config restore-session on` to the configuration file. Use `swm config smart-insertion on` to split the dwindle tile with the most room. Both settings default to off. A rule with `remember=on` can restore an app’s floating window position and size independently.
 
-Use `swm undo` and `swm redo` for tiled swaps and split changes, including mouse edits. See [layout history and sessions](docs/commands.md#layout-history-and-sessions) or run `./swm --help`.
+Use [`swm layout`](docs/commands.md#arranging-tiles) to choose where the next tile opens, balance splits, stack windows or save and recall a named layout. Use [`swm scratchpad`](docs/commands.md#scratchpads) to toggle a named floating window.
+
+Use `swm undo` and `swm redo` for tiled edits, including mouse edits and named layout recalls. See [layout history and sessions](docs/commands.md#layout-history-and-sessions) or run `./swm --help`.
 
 ## Differences from Swift swm
 

@@ -50,7 +50,7 @@ test "Swift parity over a real control socket isolates a failed request" {
                     spaces: [skylight.types.Space { id: space, kind: .Desktop }]
                 }])
                 skylight.fake.Control.set_active_space(.Some(space))
-                let d = Daemon {}
+                let d = Daemon { layout_path: "$dir/layouts.json" }
                 defer d.model.discard_reads()
                 d.startup(socket, "$dir/clients", signals)?
                 assert d.reload.is_none()
@@ -285,4 +285,22 @@ test "window IPC identifies absent focus, recent selection and missing windows" 
     assert recent.message() == "no recent window"
     assert missing.message() == "window not found: 88"
     assert missing.code() == "invalidRequest"
+}
+
+test "layout and scratchpad IPC reject malformed arguments before changing the desktop" {
+    for command in [
+        unary("layout", unary("cycle", string("right"))),
+        unary("layout", unary("stack", string("0"))),
+        unary("layout", unary("insert", string("next"))),
+        unary("layout", unary("balance", string("top"))),
+        unary("scratchpad", tag("add")),
+        unary("scratchpad", unary("hide", string(" "))),
+        unary("scratchpad", unary("remove", num(42))),
+    ] {
+        let obj = std.json.object()
+        obj.push("version", num(2))
+        obj.push("id", string("test"))
+        obj.push("command", command)
+        assert (try decode_request(obj.finish())) is .Err(_)
+    }
 }

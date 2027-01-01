@@ -168,6 +168,10 @@ fn wire_command(cmd: str, args: Vec<str>) -> std.json.Value fails { Error } {
         let kind = v[2..v.len()]
         return binary("query", string(action), unary(kind, num(query_number(kind, rest[1])?)))
     }
+    if cmd == "layout" || cmd == "scratchpad" {
+        validate_arrangement(cmd, action, rest)?
+        return unary(cmd, if rest.is_empty() { tag(action) } else { unary(action, string(v)) })
+    }
     if cmd == "config" { return unary("config", wire_config(action, rest)?) }
     if cmd == "window" { return unary("window", wire_window(action, rest)?) }
     if cmd == "rule" {
@@ -191,4 +195,36 @@ fn wire_command(cmd: str, args: Vec<str>) -> std.json.Value fails { Error } {
         return unary("displayFocus", unary("cyclic", cyclic(v)?))
     }
     fail invalid()
+}
+
+// Both the client and daemon check the same command shapes.
+fn validate_arrangement(domain: str, action: str, args: Vec<str>) fails { Error } {
+    if action == "list" || (domain == "layout" && (action == "balance" || action == "unstack")) {
+        if !args.is_empty() { fail invalid() }
+        return
+    }
+    if args.len() != 1 { fail invalid() }
+    let value = args[0]
+    if domain == "layout" {
+        match action {
+            "insert" => {
+                if value != "cancel" && !DIRECTIONS.contains(value) { fail invalid() }
+                return
+            }
+            "cycle" => {
+                if value != "next" && value != "prev" { fail invalid() }
+                return
+            }
+            "stack" => {
+                if !DIRECTIONS.contains(value) && value != "recent" && number(value)? > 4294967295 { fail invalid() }
+                return
+            }
+            "save" | "load" | "remove" => {}
+            _ => fail invalid()
+        }
+    } else {
+        let actions: Vec<str> = ["add","remove","show","hide","toggle"]
+        if !actions.contains(action) { fail invalid() }
+    }
+    if value.trim().is_empty() || value.len() > 128 || value.starts_with("-") { fail invalid() }
 }

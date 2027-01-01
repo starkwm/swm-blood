@@ -127,7 +127,7 @@ fn decode_request(envelope: std.json.Value) -> ipc.message.ControlRequest fails 
     if !member(envelope, "id").is_str() { fail invalid() }
     let cmd = member(envelope, "command")
     let domain = variant(cmd)?
-    let domains: Vec<str> = ["undo", "redo", "doctor", "query", "window", "spaceActivate", "displayFocus", "config", "rule", "reload"]
+    let domains: Vec<str> = ["layout", "scratchpad", "undo", "redo", "doctor", "query", "window", "spaceActivate", "displayFocus", "config", "rule", "reload"]
     if !domains.contains(domain) { fail .Unsupported("Unsupported command '$domain'.") }
     let body = member(cmd, domain)
     let inner = member(body, "_0")
@@ -161,6 +161,14 @@ fn decode_request(envelope: std.json.Value) -> ipc.message.ControlRequest fails 
         let fields = member(inner, key)
         let x = member(fields, "_0")
         match domain {
+            "layout" | "scratchpad" => {
+                let values: Vec<str> = []
+                if fields.len() == 1 { values.push(x.as_str() ?? fail invalid()) }
+                else if fields.len() != 0 { fail invalid() }
+                validate_arrangement(domain, key, values)?
+                args.push(key.clone())
+                for value in move values { args.push(move value) }
+            }
             "config" => args = config_args(key, fields)?
             "window" => args = window_args(key, x, member(fields, "_1"))?
             "reload" => args = [key.clone(), raw(member(fields, if key == "begin" { "processID" } else { "token" }))?]

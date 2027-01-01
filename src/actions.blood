@@ -42,7 +42,7 @@ fn Manager.writing(m: Manager, pid: i32) -> bool {
     false
 }
 
-fn Manager.pump(mut m: Manager, socket: ipc.service.Socket) needs { Native, macos.system.Mac, skylight.spaces.Spaces, ipc.service.ControlSocket, std.sys.Stdio } {
+fn Manager.pump(mut m: Manager, socket: ipc.service.Socket) needs { Native, macos.system.Mac, skylight.windows.Windows, skylight.spaces.Spaces, ipc.service.ControlSocket, std.sys.Stdio } {
     let pending: Vec<Action> = []
     let busy = Set.new<i32>()
     let now = macos.system.uptime_ns()

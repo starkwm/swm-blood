@@ -226,19 +226,33 @@ test "refused tiles constrain master and nested dwindle splits without changing 
 }
 
 test "Space moves fit cross-display windows and require exclusive destination membership" {
-    provide { skylight.fake.Spaces } {
+    provide { skylight.fake.WindowServer } {
         let m = fixture()
         m.displays[0].uuid = "A"
         m.spaces[1].owner = "B"
         let r = macos.Rect { x: 0.0, y: 0.0, width: 600.0, height: 500.0 }
         m.displays.push(Display { id: 8, uuid: "B", frame: r, usable: r })
         let t = m.transfer_to(m.window(42)?, 20)?
-        assert t.frame == .Some(r)
+        let row = skylight.windows.Window { id: 42, owner: skylight.windows.Owner { connection: 1, pid: 11 }, frame: screen() }
+        skylight.fake.WindowControl.set_window(row.clone(), [])
         let target = skylight.types.SpaceId { value: 20 }
         skylight.fake.Control.set_window_spaces(42, [target, skylight.types.SpaceId { value: 10 }])
         assert !t.confirmed()?
         skylight.fake.Control.set_window_spaces(42, [target])
         assert t.confirmed()?
+        skylight.fake.Control.set_displays([skylight.types.DisplaySpaces {
+            id: skylight.types.DisplayId { value: "B" }, current_space_id: .Some(target)
+            spaces: [skylight.types.Space { id: target, kind: .Desktop }]
+        }])
+        assert t.placement(m.displays) == .Some(r)
+        row.frame = r
+        skylight.fake.WindowControl.set_window(row.clone(), [target])
+        assert t.placement(m.displays).is_none()
+        row.owner.pid = 99
+        skylight.fake.WindowControl.set_window(row, [target])
+        assert (try t.confirmed()) is .Err(.Message("window disappeared during Space movement: 42"))
+        skylight.fake.WindowControl.remove_window(42)
+        assert (try t.confirmed()) is .Err(_)
     }
 }
 
@@ -341,7 +355,7 @@ test "display links wake the main loop with a bounded presentation time" {
 }
 
 test "activation follows live Space order and fails when a pending target disappears" {
-    provide { skylight.fake.Spaces } {
+    provide { skylight.fake.WindowServer } {
         let a = skylight.types.SpaceId { value: 20 }
         let b = skylight.types.SpaceId { value: 10 }
         let d = skylight.types.DisplaySpaces {

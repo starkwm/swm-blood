@@ -163,7 +163,7 @@ test "reconciliation retains subscriptions and removes dead application descript
 }
 
 test "an expired worker retains its PID until completion without blocking another PID" {
-    provide { Native, Gate, macos.system.Mac, ipc.fake.Bus, skylight.fake.Spaces, std.sys.Host } {
+    provide { Native, Gate, macos.system.Mac, ipc.fake.Bus, skylight.fake.WindowServer, std.sys.Host } {
         let socket = ipc.service.ControlSocket.open(ipc.server.Config { path: "/mock", service_name: "swm" })?
         defer ipc.service.ControlSocket.close(move socket)
         let m = fixture()

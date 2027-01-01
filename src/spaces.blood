@@ -118,7 +118,6 @@ struct Transfer {
     target: u64
     owner: str
     window: Option<Window> = .None
-    frame: Option<macos.Rect> = .None
 }
 
 struct Confirmation {
@@ -130,16 +129,36 @@ struct Confirmation {
 
 fn Manager.transfer_to(m: Manager, w: Window, destination: u64) -> Transfer fails { Error } {
     let s = m.spaces[m.space_index(destination)?]
-    let src = m.display(w.display)?
-    let result = Transfer { target: destination, owner: s.owner.clone(), window: .Some(w.clone()) }
-    if belongs(s, src) { return result }
-    for screen in m.displays {
-        if belongs(s, screen) {
-            result.frame = .Some(transfer(w.frame, src.usable, screen.usable))
-            return result
+    if !m.displays.any({ d => belongs(s, d) }) { fail .Internal("Destination display disappeared.") }
+    Transfer { target: destination, owner: s.owner.clone(), window: .Some(w.clone()) }
+}
+
+fn fit_transfer(screens: Vec<Display>, destination: str, frame: macos.Rect) -> Option<macos.Rect> {
+    let source = owner(screens, frame)
+    for src in screens {
+        if src.id != source || destination == "Main" || src.uuid == destination { continue }
+        for dst in screens {
+            if dst.uuid == destination { return .Some(transfer(frame, src.usable, dst.usable)) }
         }
     }
-    fail .Internal("Destination display disappeared.")
+    .None
+}
+
+fn Transfer.placement(t: Transfer, screens: Vec<Display>) -> Option<macos.Rect> needs { skylight.windows.Windows, skylight.spaces.Spaces } {
+    let .Some(w) = t.window else { return .None }
+    let .Some(frame) = skylight.windows.Windows.bounds(w.id) else { return .None }
+    let .Ok(snapshot) = try skylight.spaces.Spaces.snapshot() else { return .None }
+    for d in snapshot.displays {
+        for space in d.spaces {
+            if space.id.value == t.target { return fit_transfer(screens, d.id.value, frame) }
+        }
+    }
+    .None
+}
+
+fn Window.still_owned(w: Window) -> bool needs { skylight.windows.Windows } {
+    if skylight.windows.Windows.owner(w.id) is .Some(current) { return current.pid == w.pid }
+    false
 }
 
 fn Daemon.check_available(d: Daemon, t: Transfer) fails { Error } {
@@ -152,9 +171,10 @@ fn Daemon.check_available(d: Daemon, t: Transfer) fails { Error } {
     }
 }
 
-fn Transfer.confirmed(t: Transfer) -> bool needs { skylight.spaces.Spaces } fails { Error } {
+fn Transfer.confirmed(t: Transfer) -> bool needs { skylight.windows.Windows, skylight.spaces.Spaces } fails { Error } {
     let target = skylight.types.SpaceId { value: t.target }
     if t.window is .Some(w) {
+        if !w.still_owned() { fail .Message("window disappeared during Space movement: ${w.id}") }
         let ids = skylight.spaces.Spaces.space_ids(w.id) ?? []
         return ids.len() == 1 && ids[0] == target
     }
@@ -170,14 +190,16 @@ fn Transfer.confirmed(t: Transfer) -> bool needs { skylight.spaces.Spaces } fail
     fail .Internal("Space activation was requested, but the target Space or display disappeared")
 }
 
-fn Daemon.confirm(mut d: Daemon, socket: ipc.service.Socket) needs { std.sys.Stdio, Native, macos.system.Mac, skylight.spaces.Spaces, ipc.service.ControlSocket } {
+fn Daemon.confirm(mut d: Daemon, socket: ipc.service.Socket) needs { std.sys.Stdio, Native, macos.system.Mac, skylight.windows.Windows, skylight.spaces.Spaces, ipc.service.ControlSocket } {
     if d.pending.is_empty() { return }
     let remaining: Vec<Confirmation> = []
     for item in d.pending {
         let t = item.transfer
         let response = ipc.message.ControlResponse.success()
+        let code = "internalError"
         let state = try t.confirmed()
         if state is .Err(e) {
+            code = e.code()
             response = ipc.message.ControlResponse.failure(e.message())
         } else if state is .Ok(false) {
             if macos.system.uptime_ns() < item.deadline {
@@ -185,14 +207,17 @@ fn Daemon.confirm(mut d: Daemon, socket: ipc.service.Socket) needs { std.sys.Std
                 continue
             }
             d.model.log("warn", "Space operation timed out for target ${t.target}")
-            response = ipc.message.ControlResponse.failure(if t.window.is_none() { "timed out activating Space ${t.target}; activation was requested but not confirmed" } else { "Space operation submitted but not confirmed." })
-        } else if t.window is .Some(w) && t.frame is .Some(r) {
+            let timeout = if t.window is .Some(w) {
+                "timed out moving window ${w.id} to Space ${t.target}; movement was not confirmed"
+            } else { "timed out activating Space ${t.target}; activation was requested but not confirmed" }
+            response = ipc.message.ControlResponse.failure(timeout)
+        } else if t.window is .Some(w) && t.placement(displays()) is .Some(r) {
             d.model.receipt = .Some(Receipt { id: item.id, wire_id: item.wire_id.clone(), transfer: .Some(t.clone()) })
             if (try d.model.place(w, r)) is .Ok(_) { continue }
             d.model.receipt = .None
-            response = ipc.message.ControlResponse.failure("Space changed but display placement failed.")
+            response = ipc.message.ControlResponse.failure("window moved to Space ${t.target}, but display placement failed: ${w.id}")
         }
-        ipc.service.ControlSocket.reply(socket, item.id, wire_reply(item.wire_id, response, "internalError"))
+        ipc.service.ControlSocket.reply(socket, item.id, wire_reply(item.wire_id, response, code))
     }
     d.pending = move remaining
 }

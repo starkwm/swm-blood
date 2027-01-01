@@ -77,7 +77,7 @@ priv fn display_uuid(id: u32) -> str needs { Native, macos.system.Mac } {
     macos.system.text_of(value) ?? ""
 }
 
-priv fn displays() -> Vec<Display> needs { Native, macos.system.Mac } {
+fn displays() -> Vec<Display> needs { Native, macos.system.Mac } {
     let result: Vec<Display> = []
     let screens = macos.system.Mac.send(macos.system.Mac.class(c"NSScreen"), macos.system.Mac.selector(c"screens"))
     let key = macos.system.ns_string(c"NSScreenNumber")

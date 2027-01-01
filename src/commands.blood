@@ -204,7 +204,7 @@ fn Manager.edit_layout(mut m: Manager, w: Window, action: str, args: Vec<str>) f
         let .Some(split) = l.branches.lookup(path) else { fail invalid() }
         if action == "split-ratio" {
             if args.len() != 1 { fail invalid() }
-            split.ratio = ratio(args[0], split.ratio)?
+            split.ratio = ratio(args[0], split.ratio, action)?
         } else {
             if !args.is_empty() { fail invalid() }
             if action == "swap-split" { l.swap_children(path) }

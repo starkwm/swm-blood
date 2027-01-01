@@ -25,11 +25,11 @@ fn points(text: str, old: i64, context: str) -> i64 fails { Error } {
     std.num.max(old + n, 0)
 }
 
-fn ratio(text: str, old: f64) -> f64 fails { Error } {
+fn ratio(text: str, old: f64, name: str) -> f64 fails { Error } {
     let n = try { std.num.parse_f64(text)? } catch { _ => fail invalid() }
     if !std.f64.is_finite(n) { fail invalid() }
     if signed(text) { return std.num.clamp(old + n, 0.1, 0.9) }
-    if n < 0.1 || n > 0.9 { fail .Message("Ratio must be between 0.1 and 0.9.") }
+    if n < 0.1 || n > 0.9 { fail .Message("$name must be between 0.1 and 0.9") }
     n
 }
 
@@ -125,8 +125,8 @@ fn scoped_change(base: Settings, key: str, args: Vec<str>, scoped: bool) -> Chan
                     s.placement = v.clone()
                 }
             }
-            "master-ratio" => s.master = ratio(v, s.master)?
-            "split-ratio" => s.split = ratio(v, s.split)?
+            "master-ratio" => s.master = ratio(v, s.master, key)?
+            "split-ratio" => s.split = ratio(v, s.split, key)?
             "focus-border" | "insertion-preview" | "stack-indicator" | "preserve-split" | "smart-insertion" | "restore-session" => {
                 if v != "on" && v != "off" { fail invalid() }
                 if key == "focus-border" { s.border = v == "on" }

@@ -103,8 +103,8 @@ fn Manager.configure(mut m: Manager, key: str, move args: Vec<str>) -> str fails
     let scope: Option<u64> = .None
     let base = m.defaults.clone()
     if selector is .Some(v) {
-        let index = if v == "current" { m.space_index(m.active)? } else { number(v)? - 1 }
-        if index >= m.spaces.len() { fail .Message("Space not found.") }
+        let index = if v == "current" { m.space_index(m.active)? } else { if v == "0" { fail .Message("invalid space index") }; number(v)? - 1 }
+        if index >= m.spaces.len() { fail .Message("space index out of range: $v") }
         scope = .Some(index)
         base = m.spaces[index].settings.clone()
     }

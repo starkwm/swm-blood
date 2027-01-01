@@ -23,7 +23,7 @@ test "padding overrides use original sides and global changes preserve unrelated
     let edge = parse_change(base, "padding", ["--top", "+2"])?
     edge.apply(mut local)
     assert local.top == 5 && local.left == 9
-    assert ratio("+0.2", 0.8)? == 0.9
+    assert ratio("+0.2", 0.8, "split-ratio")? == 0.9
 }
 
 fn fixture() -> Manager {

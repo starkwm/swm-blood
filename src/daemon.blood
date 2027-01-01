@@ -31,7 +31,7 @@ fn Daemon.transaction(mut d: Daemon, args: Vec<str>) -> str needs { macos.system
     if args.len() != 2 { fail invalid() }
     if args[0] == "begin" {
         if d.reload.is_some() { fail .Message("a configuration reload is already in progress") }
-        let pid = number(args[1])?
+        let pid = try { number(args[1])? } catch { _ => fail .Message("invalid reload process ID: ${args[1]}") }
         if pid > 2147483647 { fail invalid() }
         let token = uuid()
         if token.is_empty() { fail .Message("Could not create reload token.") }
@@ -43,8 +43,8 @@ fn Daemon.transaction(mut d: Daemon, args: Vec<str>) -> str needs { macos.system
         })
         return token
     }
-    let .Some(saved) = d.reload else { fail .Message("No active reload.") }
-    if saved.token != args[1] { fail .Message("Invalid reload token.") }
+    let .Some(saved) = d.reload else { fail .Message("no configuration reload is in progress for ${args[1]}") }
+    if saved.token != args[1] { fail .Message("no configuration reload is in progress for ${args[1]}") }
     if args[0] == "rollback" {
         d.model.motion = saved.motion.clone()
         d.model.defaults = saved.defaults.clone()
@@ -122,7 +122,7 @@ fn Daemon.refresh(mut d: Daemon) needs {
 }
 
 fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str needs { std.Unsafe, Focus,
-    std.sys.Fs, std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.apps.Apps, skylight.windows.Windows, skylight.spaces.Spaces,
+    std.sys.Fs, std.sys.Process, std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.apps.Apps, skylight.windows.Windows, skylight.spaces.Spaces,
 } fails { Error } {
     let args = request.arguments
     if request.command == "doctor" && args.is_empty() { return d.journal.report(macos.system.uptime_ns()) }
@@ -190,11 +190,18 @@ fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str ne
             if !value.is_empty() { return value }
         }
         "reload" => {
+            if action == "begin" && d.reload.is_none() && rest.len() == 1 {
+                let pid = std.num.parse_u64(rest[0]) ?? 0
+                if pid > 0 && pid <= 2147483647 && (try std.sys.Process.kill(pid, 0)) is .Err(_) {
+                    fail .Message("reload process is not running: $pid")
+                }
+            }
             let token = d.transaction(args)?
             if action == "begin" { return token }
         }
         "space" => {
             if action != "activate" || rest.len() != 1 { fail invalid() }
+            if rest[0] == "0" { fail .Message("invalid space index: 0") }
             let index = number(rest[0])?
             let plan = activation(index)?
             d.check_available(plan.transfer)?
@@ -243,7 +250,7 @@ fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str ne
 }
 
 fn Daemon.poll(mut d: Daemon, socket: ipc.service.Socket, delay: u64) needs { std.Unsafe, Focus,
-    std.sys.Fs, std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.apps.Apps, macos.windows.Windows,
+    std.sys.Fs, std.sys.Process, std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.apps.Apps, macos.windows.Windows,
     skylight.windows.Windows, skylight.spaces.Spaces, ipc.service.ControlSocket,
 } fails { Error } {
     if d.launching is .Some(plan) && macos.system.uptime_ns() >= plan.deadline { d.launching = .None }

@@ -20,7 +20,7 @@ fn binary(name: str, x: std.json.Value, y: std.json.Value) -> std.json.Value { f
 
 fn wire_change(v: str, decimal: bool) -> std.json.Value fails { Error } {
     let n = if decimal {
-        let _ = ratio(v, 0.5)?
+        let _ = ratio(v, 0.5, "ratio")?
         std.json.Value.from_f64(std.num.parse_f64(v) ?? 0.0)
     } else { std.json.Value.from_i64(integer(v)?) }
     unary(if signed(v) { "relative" } else { "absolute" }, n)

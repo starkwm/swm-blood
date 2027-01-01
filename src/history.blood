@@ -15,7 +15,7 @@ fn Layout.tree(l: Layout, master: f64) -> Tree {
 }
 
 @derive(std.Json)
-struct Revision { mode: str, placement: str, tree: Tree }
+struct Revision { mode: str, placement: str, tree: Tree, bundles: Vec<str> = [] }
 
 fn Layout.revision(l: Layout, s: Settings) -> Revision {
     Revision { mode: s.layout.clone(), placement: s.placement.clone(), tree: l.tree(s.master) }

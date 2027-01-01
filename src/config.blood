@@ -55,6 +55,7 @@ fn Settings.read(s: Settings, key: str) -> str fails { Error } {
         "master-placement" => s.placement.clone()
         "master-ratio" => "${s.master}"
         "split-ratio" => "${s.split}"
+        "smart-insertion" => if s.smart { "on" } else { "off" }
         "preserve-split" => if s.preserve { "on" } else { "off" }
         "gap" => "${s.gap}"
         "single-window-max-width" => "${s.single_width}"
@@ -115,9 +116,10 @@ fn parse_change(base: Settings, key: str, args: Vec<str>) -> Change fails { Erro
             }
             "master-ratio" => s.master = ratio(v, s.master)?
             "split-ratio" => s.split = ratio(v, s.split)?
-            "preserve-split" => {
+            "preserve-split" | "smart-insertion" => {
                 if v != "on" && v != "off" { fail invalid() }
-                s.preserve = v == "on"
+                if key == "smart-insertion" { s.smart = v == "on" }
+                else { s.preserve = v == "on" }
             }
             "gap" => s.gap = points(v, s.gap)?
             "single-window-max-width" => s.single_width = points(v, s.single_width)?
@@ -134,6 +136,7 @@ fn Change.apply(c: Change, mut s: Settings) {
         "master-placement" => s.placement = c.settings.placement.clone()
         "master-ratio" => s.master = c.settings.master
         "split-ratio" => s.split = c.settings.split
+        "smart-insertion" => s.smart = c.settings.smart
         "preserve-split" => s.preserve = c.settings.preserve
         "gap" => s.gap = c.settings.gap
         "single-window-max-width" => s.single_width = c.settings.single_width

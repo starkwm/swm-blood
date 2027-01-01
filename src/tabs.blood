@@ -64,6 +64,7 @@ priv fn Manager.rebind_tab(mut m: Manager, change: TabChange) -> bool {
         }
         return false
     }
+    let _ = m.spaces[index].history.remove(d.id)
     layout.leaves[i].id = id
     m.spaces[index].layouts.insert(d.id, move layout)
     // Keep logical overrides, never transfer AX tokens or in-flight writes.

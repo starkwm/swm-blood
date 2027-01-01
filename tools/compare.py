@@ -167,12 +167,14 @@ def integration(root):
     (root / "commit").write_text("""#!/bin/sh
 set -eu
 "$BLOOD_CLIENT" config single-window-max-width 1600
+"$BLOOD_CLIENT" config smart-insertion on
 "$BLOOD_CLIENT" config gap +4
 "$BLOOD_CLIENT" rule add label=committed manage=off
 """)
     (root / "rollback").write_text("""#!/bin/sh
 set -eu
 "$BLOOD_CLIENT" config single-window-max-width 0
+"$BLOOD_CLIENT" config smart-insertion off
 "$SWIFT_CLIENT" config gap 40
 "$SWIFT_CLIENT" rule clear
 exit 1
@@ -188,7 +190,12 @@ test "$("$BLOOD_CLIENT" config single-window-max-width)" = 1600
 if "$BLOOD_CLIENT" reload --config "$SWM_PARITY_DIR/rollback" 2>/dev/null; then exit 1; fi
 test "$("$BLOOD_CLIENT" config gap)" = 12
 test "$("$BLOOD_CLIENT" config single-window-max-width)" = 1600
+test "$("$BLOOD_CLIENT" config smart-insertion)" = on
 "$SWIFT_CLIENT" rule list | grep -q committed
+for op in undo redo; do
+    if "$BLOOD_CLIENT" "$op" 2>"$SWM_PARITY_DIR/error"; then exit 1; fi
+    grep -q "Nothing to $op" "$SWM_PARITY_DIR/error" || { cat "$SWM_PARITY_DIR/error"; exit 1; }
+done
 """)
     env = dict(os.environ, SWM_PARITY_DIR=str(root), SWM_SOCKET=str(root / "control.sock"),
                SWIFT_CLIENT=str(swift), BLOOD_CLIENT=str(blood), BLOOD_NO_VERDICT_CACHE="1")

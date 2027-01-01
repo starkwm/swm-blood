@@ -44,7 +44,14 @@ test "Swift parity over a real control socket isolates a failed request" {
                 defer ipc.service.ControlSocket.close(move socket)
                 let signals = std.sys.Signals.open([.Int, .Term])?
                 defer close_signals(move signals)
+                let space = skylight.types.SpaceId { value: 10 }
+                skylight.fake.Control.set_displays([skylight.types.DisplaySpaces {
+                    id: skylight.types.DisplayId { value: "Main" }, current_space_id: .Some(space)
+                    spaces: [skylight.types.Space { id: space, kind: .Desktop }]
+                }])
+                skylight.fake.Control.set_active_space(.Some(space))
                 let d = Daemon {}
+                defer d.model.discard_reads()
                 d.startup(socket, "$dir/clients", signals)?
                 assert d.reload.is_none()
                 assert d.model.defaults.gap == 12

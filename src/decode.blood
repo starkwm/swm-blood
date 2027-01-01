@@ -73,7 +73,7 @@ fn config_args(key: str, body: std.json.Value) -> Vec<str> fails { Error } {
     } else if !v.is_null() {
         args.push(match key {
             "layout" => raw(v)?
-            "preserveSplit" => match v.as_bool() { .Some(b) => if b { "on" } else { "off" }, .None => fail invalid() }
+            "preserveSplit" | "smartInsertion" => match v.as_bool() { .Some(b) => if b { "on" } else { "off" }, .None => fail invalid() }
             "masterPlacement" => raw(first(v)?)?
             _ => change_arg(v)?
         })
@@ -127,13 +127,13 @@ fn decode_request(envelope: std.json.Value) -> ipc.message.ControlRequest fails 
     if !member(envelope, "id").is_str() { fail invalid() }
     let cmd = member(envelope, "command")
     let domain = variant(cmd)?
-    let domains: Vec<str> = ["doctor", "query", "window", "spaceActivate", "displayFocus", "config", "rule", "reload"]
+    let domains: Vec<str> = ["undo", "redo", "doctor", "query", "window", "spaceActivate", "displayFocus", "config", "rule", "reload"]
     if !domains.contains(domain) { fail .Unsupported("Unsupported command '$domain'.") }
     let body = member(cmd, domain)
     let inner = member(body, "_0")
     let args: Vec<str> = []
     let name = domain.clone()
-    if domain == "doctor" {
+    if domain == "doctor" || domain == "undo" || domain == "redo" {
         if body.len() != 0 { fail invalid() }
     } else if domain == "query" {
         let kind = raw(inner)?

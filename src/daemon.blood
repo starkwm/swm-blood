@@ -114,6 +114,14 @@ fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str ne
 } fails { Error } {
     let args = request.arguments
     if request.command == "doctor" && args.is_empty() { return d.journal.report(macos.system.uptime_ns()) }
+    if (request.command == "undo" || request.command == "redo") && args.is_empty() {
+        if !d.dragging.is_empty() || d.reload.is_some() { fail .Message("Layout is busy.") }
+        d.model.travel(request.command)?
+        d.refused.clear()
+        let focus = d.model.focus
+        d.reflow(focus, false)
+        return ""
+    }
     if args.is_empty() { fail invalid() }
     let action = args[0]
     d.model.log("debug", "daemon recv: ${request.command} $action")
@@ -208,7 +216,7 @@ fn Daemon.poll(mut d: Daemon, socket: ipc.service.Socket, delay: u64) needs { st
                 let code = "invalidRequest"
                 let response = try {
                     let request = decode_request(envelope)?
-                    if request.command == "space" || request.command == "window" || request.command == "display" || request.command == "query" { d.refresh()? }
+                    if request.command == "space" || request.command == "window" || request.command == "display" || request.command == "query" || request.command == "undo" || request.command == "redo" { d.refresh()? }
                     if request.command == "window" || request.command == "display" {
                         d.model.receipt = .Some(Receipt { id, wire_id: wire_id.clone() })
                     }

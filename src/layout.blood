@@ -6,6 +6,7 @@ struct Settings {
     master: f64 = 0.5
     split: f64 = 0.5
     preserve: bool = false
+    smart: bool = false
     gap: i64 = 0
     single_width: i64 = 0
     single_height: i64 = 0
@@ -37,7 +38,7 @@ fn grid(r: macos.Rect, gap: f64, v: [i64]) -> macos.Rect fails { Error } {
     macos.Rect { x: r.x + dx * x.to_f64(), y: r.y + dy * y.to_f64(), width: dx * w.to_f64() - gap, height: dy * h.to_f64() - gap }
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 struct Split {
     ratio: f64
     vertical: Option<bool> = .None
@@ -45,6 +46,7 @@ struct Split {
 }
 
 // A path names a node in the split tree. Left-to-right leaf order drives master and cycling.
+@derive(Eq)
 struct Leaf { id: u32, path: str }
 struct Layout {
     hidden: Set<u32> = Set.new()
@@ -68,6 +70,10 @@ fn Layout.parent(l: Layout, id: u32) -> Option<str> {
 }
 
 fn Layout.sync(mut l: Layout, ids: Vec<u32>, focus: u32, ratio: f64) {
+    l.sync_windows(ids, focus, ratio, .None)
+}
+
+fn Layout.sync_windows(mut l: Layout, ids: Vec<u32>, focus: u32, ratio: f64, area: Option<InsertionArea>) {
     let removed: Vec<u32> = []
     for leaf in l.leaves {
         if !ids.contains(leaf.id) { removed.push(leaf.id) }
@@ -106,6 +112,9 @@ fn Layout.sync(mut l: Layout, ids: Vec<u32>, focus: u32, ratio: f64) {
     for id in additions {
         let path = ""
         if !l.leaves.is_empty() {
+            if area is .Some(a) && !l.hidden.contains(id) {
+                index = l.insertion_index(a, id, index)
+            }
             path = l.leaves[index].path.clone()
             l.branches.insert(path.clone(), Split { ratio })
             l.leaves[index].path.push("0")

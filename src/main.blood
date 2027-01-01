@@ -132,8 +132,8 @@ fn run(input: Vec<str>) -> str needs { std.Unsafe, Focus,
         }
         return ""
     }
-    if cmd == "doctor" {
-        if args.len() != 1 { fail usage_error("doctor", "Unexpected argument '${args[1]}'") }
+    if cmd == "doctor" || cmd == "undo" || cmd == "redo" {
+        if args.len() != 1 { fail usage_error(cmd, "Unexpected argument '${args[1]}'") }
         return send(socket, cmd, [])?
     }
     check_name("", cmd)?

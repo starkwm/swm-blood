@@ -1,0 +1,28 @@
+namespace swm
+
+struct InsertionArea { screen: macos.Rect, settings: Settings }
+
+// Prefer the largest remaining area after reserving both minimum sizes
+// and the divider. Keep the focused tile on a tie or if none can fit.
+fn Layout.insertion_index(l: Layout, area: InsertionArea, incoming: u32, fallback: u64) -> u64 {
+    let preview = l.clone()
+    let frames = preview.frames(area.screen, area.settings)
+    let next = l.minimum_size(incoming)
+    let best = fallback
+    let score = -1.0
+    for i in 0..l.leaves.len() {
+        let id = l.leaves[i].id
+        let .Some(r) = frames.lookup(id) else { continue }
+        let current = l.minimum_size(id)
+        let vertical = r.width >= r.height
+        let free = length(r.size(), vertical) - area.settings.gap.to_f64() - length(current, vertical) - length(next, vertical)
+        let cross = length(r.size(), !vertical)
+        if free < 0.0 || cross < std.num.max(length(current, !vertical), length(next, !vertical)) { continue }
+        let value = free * cross
+        if value > score || (value == score && i == fallback) {
+            score = value
+            best = i
+        }
+    }
+    best
+}

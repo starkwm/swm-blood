@@ -16,6 +16,7 @@ struct Space {
     fullscreen: bool
     normal: bool = true
     settings: Settings
+    history: Map<u32, History> = Map.new()
     layouts: Map<u32, Layout> = Map.new()
 }
 
@@ -111,6 +112,9 @@ fn Manager.configure(mut m: Manager, key: str, move args: Vec<str>) -> str fails
     for i in 0..m.spaces.len() {
         if scope.is_some() && scope != .Some(i) { continue }
         change.apply(mut m.spaces[i].settings)
+        if key == "layout" || key == "master-ratio" || key == "master-placement" || key == "split-ratio" || key == "preserve-split" {
+            m.spaces[i].history.clear()
+        }
         if key == "split-ratio" || (key == "preserve-split" && !change.settings.preserve) {
             m.spaces[i].reset_splits(key)
         }
@@ -208,7 +212,13 @@ fn Manager.plan(mut m: Manager, insertion: u32) -> Map<u32, macos.Rect> needs { 
                 }
                 if m.minimum.lookup(w.id) is .Some(size) { layout.minimum.insert(w.id, size) }
             }
-            layout.sync(ids, if layout.hidden.contains(insertion) { 0 } else { insertion }, space.settings.split)
+            if space.history.contains(d.id) && (layout.leaves.len() != ids.len() || layout.leaves.any({ leaf => !ids.contains(leaf.id) })) {
+                let _ = space.history.remove(d.id)
+            }
+            let area: Option<InsertionArea> = if space.settings.smart && space.settings.layout == "dwindle" {
+                .Some(InsertionArea { screen: d.usable, settings: space.settings.clone() })
+            } else { .None }
+            layout.sync_windows(ids, if layout.hidden.contains(insertion) { 0 } else { insertion }, space.settings.split, area)
             let targets = layout.frames(d.usable, space.settings)
             for id in ids {
                 if targets.lookup(id) is .Some(r) { frames.insert(id, r) }

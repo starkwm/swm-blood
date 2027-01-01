@@ -1,0 +1,81 @@
+namespace swm
+
+priv fn workspace() -> Manager {
+    let m = fixture()
+    m.spaces[0].settings = Settings { layout: "dwindle", gap: 8, preserve: true }
+    m.windows[0].bundle = "example.app"
+    for id in [43u32,44] {
+        m.windows.push(Window { id, pid: 12, app: "Test", bundle: "example.other", display: 7, spaces: [10], frame: screen() })
+    }
+    m
+}
+
+test "workspace insertion chooses available room over the focused tile and respects minimums" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            for scenario in ["default","smart","minimum"] {
+                let m = workspace()
+                let _ = m.plan(0)
+                if scenario != "default" { let _ = m.configure("smart-insertion", ["--space","current","on"])? }
+                if scenario == "minimum" { m.minimum.insert(42, macos.Size { width: 400.0, height: 695.0 }) }
+                m.windows.push(Window { id:45, pid:13, app:"New", display:7, spaces:[10], frame:screen() })
+                let frames = m.plan(44)
+                let inserted = frames.get(45)?
+                if scenario == "smart" {
+                    assert inserted.x == -1000.0 && inserted.height == 346.0
+                } else {
+                    assert inserted.x == -244.0 && inserted.width == 244.0
+                }
+            }
+        }
+    }
+}
+
+test "workspace undo and redo follow tiled edits and invalidate a divergent future" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            let m = workspace()
+            let original = m.plan(0)
+            m.edit_layout(m.window(42)?, "split-ratio", ["0.35"])?
+            let resized = m.plan(0)
+            m.edit_layout(m.window(42)?, "swap", ["next"])?
+            assert m.plan(0).get(43)? == resized.get(42)?
+            m.travel("undo")?
+            assert m.plan(0).get(42)? == resized.get(42)?
+            m.travel("undo")?
+            assert m.plan(0).get(42)? == original.get(42)?
+            m.travel("redo")?
+            assert m.plan(0).get(42)? == resized.get(42)?
+            m.edit_layout(m.window(42)?, "swap-split", [])?
+            assert (try m.travel("redo")) is .Err(_)
+            let _ = m.windows.pop()?
+            let _ = m.plan(0)
+            assert (try m.travel("undo")) is .Err(_)
+        }
+    }
+}
+
+test "workspace mouse master resize survives IPC undo and redo on its own Space" {
+    provide { std.Unsafe } {
+        provide { Focus, std.sys.Host, macos.fake.Mac, macos.system.Mac, Native, Bridge, skylight.fake.WindowServer } {
+            let d = Daemon { model: workspace() }
+            d.model.spaces[0].settings.layout = "master"
+            let initial = d.model.plan(0)
+            for w in mut d.model.windows { w.frame = initial.get(w.id)? }
+            let start = d.model.windows.clone()
+            d.model.windows[0].frame.width += 80.0
+            d.track_drag(start, false, .Some(Drop { end: macos.Point { x: -424.0, y: 50.0 } }))
+            let resized = d.model.plan(0)
+            assert resized.get(42)?.width == 576.0
+            for op in ["undo", "redo"] {
+                let obj = std.json.object()
+                obj.push("id", string("test"))
+                obj.push("version", num(2))
+                obj.push("command", wire_command(op, [])?)
+                let _ = d.dispatch(decode_request(obj.finish())?)?
+                assert d.model.plan(0).get(42)?.width == (if op == "undo" { 496.0 } else { 576.0 })
+            }
+            assert d.model.spaces[1].settings.master == 0.5
+        }
+    }
+}

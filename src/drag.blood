@@ -100,10 +100,11 @@ fn Manager.drop_tile(mut m: Manager, old: Window, drop: Drop) needs { Bridge, ma
     if !same_frame(before, old.frame) || same_frame(before, w.frame) { return }
     let .Ok(index) = try m.space_index(w.desktop) else { return }
     let .Some(layout) = m.spaces[index].layouts.lookup(w.display) else { return }
-    let mode = m.spaces[index].settings.layout.clone()
+    let settings = m.spaces[index].settings.clone()
+    let mode = settings.layout.clone()
     if mode != "master" && mode != "dwindle" { return }
     if moved_edge(before.width, w.frame.width) || moved_edge(before.height, w.frame.height) {
-        if mode == "master" { m.spaces[index].settings.resize_master(layout, before, w.frame, frames) }
+        if mode == "master" { settings.resize_master(layout, before, w.frame, frames) }
         else { layout.resize_tile(w.id, before, w.frame, frames) }
     } else {
         if !moved_edge(before.x, w.frame.x) && !moved_edge(before.y, w.frame.y) { return }
@@ -116,7 +117,7 @@ fn Manager.drop_tile(mut m: Manager, old: Window, drop: Drop) needs { Bridge, ma
             break
         }
     }
-    m.spaces[index].layouts.insert(w.display, move layout)
+    m.spaces[index].commit_edit(w.display, move layout, settings.master)
 }
 
 fn Manager.tiling_visible(m: Manager) -> bool {

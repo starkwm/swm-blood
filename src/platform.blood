@@ -266,6 +266,7 @@ fn Manager.scan(mut m: Manager) -> Vec<Window> needs { Native, macos.system.Mac,
             for old in mut m.spaces {
                 if old.id == space.id {
                     space.settings = old.settings.clone()
+                    space.history = std.mem.replace(mut old.history, Map.new())
                     space.layouts = std.mem.replace(mut old.layouts, Map.new())
                 }
             }

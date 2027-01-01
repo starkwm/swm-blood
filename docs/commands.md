@@ -33,6 +33,7 @@ Omit a setting's value to print it. Global changes replace that setting on exist
 | master-placement | left, top, right, bottom, next, prev |
 | master-ratio, split-ratio | 0.1 to 0.9 |
 | preserve-split | on, off |
+| smart-insertion | on, off (default) |
 | gap | points |
 | single-window-max-width, single-window-max-height | points, 0 disables the limit |
 | padding | points and/or --top, --bottom, --left, --right with a value each |
@@ -52,6 +53,20 @@ swm config single-window-max-width --space current
 ```
 
 Master, dwindle and monocle centre a single visible tile inside the padded display. Each unrestricted axis fills the available space. A learned application minimum can raise the limit up to the available size. Floating and minimized windows do not count. A second tile restores the usual layout without changing the saved splits.
+
+### Smart insertion
+
+By default dwindle splits the previously focused tile. Set `swm config smart-insertion on` to choose the visible tile with the most room after allowing for the gap and both windows’ known minimum sizes. Ties favour the usual insertion point. If no tile fits, dwindle uses the usual insertion point and tries its existing minimum-size adjustments. Existing windows keep their order until a new window arrives.
+
+## Layout history
+
+```fish
+swm window swap next
+swm undo
+swm redo
+```
+
+Undo and redo apply to the current display and Space. Each keeps up to 32 tiled swaps and split edits in memory, including mouse swaps, dwindle corner resizes and master divider drags. A new edit clears redo. Changing layout settings that redefine splits, replacing a native tab ID, adding or removing a tile, or restarting the daemon clears the relevant history. Floating moves, focus changes and app launches are outside this history.
 
 ## Windows and displays
 

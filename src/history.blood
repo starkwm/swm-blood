@@ -1,0 +1,55 @@
+namespace swm
+
+// Snapshots contain the editable tree, never AX handles, hidden state or
+// learned constraints. Each reflow projects it against the current desktop.
+struct Tree {
+    leaves: Vec<Leaf>
+    branches: Map<str, Split>
+    master: f64
+}
+
+fn Layout.tree(l: Layout, master: f64) -> Tree {
+    Tree { leaves: l.leaves.clone(), branches: l.branches.clone(), master }
+}
+
+struct History {
+    past: Vec<Tree> = []
+    future: Vec<Tree> = []
+}
+
+fn Space.commit_edit(mut s: Space, display: u32, move layout: Layout, master: f64) {
+    let .Some(previous) = s.layouts.lookup(display) else { return }
+    let changed = previous.leaves != layout.leaves || s.settings.master != master
+    for path in previous.branches.keys_view() {
+        if previous.branches.lookup(path) != layout.branches.lookup(path) { changed = true; break }
+    }
+    if !changed { return }
+    let history = s.history.remove(display) ?? History {}
+    if history.past.len() == 32 { let _ = history.past.try_remove(0) }
+    history.past.push(previous.tree(s.settings.master))
+    history.future.clear()
+    s.history.insert(display, move history)
+    s.settings.master = master
+    s.layouts.insert(display, move layout)
+}
+
+fn Manager.travel(mut m: Manager, action: str) fails { Error } {
+    let display = m.current_display()
+    if display == 0 { fail .Message("Nothing to $action.") }
+    let index = m.space_index(m.display(display)?.current)?
+    let .Some(history) = m.spaces[index].history.lookup(display) else { fail .Message("Nothing to $action.") }
+    let .Some(layout) = m.spaces[index].layouts.lookup(display) else { fail invalid() }
+    let current = layout.tree(m.spaces[index].settings.master)
+    let saved = if action == "undo" {
+        history.future.push(move current)
+        history.past.pop() ?? fail .Message("Nothing to undo.")
+    } else if action == "redo" {
+        history.past.push(move current)
+        history.future.pop() ?? fail .Message("Nothing to redo.")
+    } else { fail invalid() }
+    layout.leaves = move saved.leaves
+    layout.branches = move saved.branches
+    m.spaces[index].settings.master = saved.master
+    m.spaces[index].history.insert(display, move history)
+    m.spaces[index].layouts.insert(display, move layout)
+}

@@ -43,15 +43,20 @@ fn Manager.snapshot_layout(m: Manager) -> Revision fails { Error } {
     if ids.is_empty() { fail .Message("No visible tiles to save.") }
     layout.sync(ids, 0, space.settings.split)
     let saved = layout.revision(space.settings)
+    for leaf in saved.tree.leaves { saved.bundles.push(m.window(leaf.id)?.bundle.clone()) }
     if !saved.tree.valid() { fail .Message("Cannot save this split tree.") }
     saved
+}
+
+fn Revision.valid(saved: Revision) -> bool {
+    let placements: Vec<str> = ["left","top","right","bottom"]
+    saved.tree.valid() && (saved.mode == "master" || saved.mode == "dwindle") && placements.contains(saved.placement)
 }
 
 // Keep surviving IDs in their saved slots, assigning vacancies in current
 // leaf order. Resolve the entire mapping before changing the live tree.
 fn Manager.recall_layout(mut m: Manager, saved: Revision) fails { Error } {
-    let placements: Vec<str> = ["left","top","right","bottom"]
-    if !saved.tree.valid() || (saved.mode != "master" && saved.mode != "dwindle") || !placements.contains(saved.placement) {
+    if !saved.valid() {
         fail .Message("Invalid saved layout.")
     }
     let display = m.current_display()

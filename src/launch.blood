@@ -1,0 +1,115 @@
+namespace swm
+
+struct Launch {
+    display: u32
+    space: u64
+    saved: Revision
+    token: str
+    deadline: u64
+}
+
+@derive(std.Json)
+struct LaunchRequest { token: str, bundles: Vec<str> }
+
+fn valid_bundle(id: str) -> bool {
+    if id.is_empty() || id.len() > 255 || id.starts_with("-") { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '.' { continue }
+        return false
+    }
+    true
+}
+
+// Reserve surviving identities first, then match replacements within each
+// application. Never repurpose an unrelated tile to complete a launch.
+fn Manager.match_launch(mut m: Manager, plan: Launch) -> Vec<str> fails { Error } {
+    if m.current_display() != plan.display || m.display(plan.display)?.current != plan.space {
+        fail .Message("Display or Space changed during launch.")
+    }
+    let space = m.spaces[m.space_index(plan.space)?]
+    if space.settings.layout == "float" { fail .Message("Choose a tiled layout first.") }
+    let saved = plan.saved.clone()
+    let bundles = saved.bundles
+    if !saved.valid() || bundles.len() != saved.tree.leaves.len() || bundles.any({ b => !valid_bundle(b) }) {
+        fail .Message("Save this layout again with an app bundle ID for every tile.")
+    }
+    let layout = space.layouts.get(plan.display) ?? Layout {}
+    let ids = layout.visible_ids()
+    let slots = Map.new<u32,u32>()
+    for id in ids {
+        let w = m.window(id)?
+        if w.cached { fail .Message("Waiting for Accessibility. Try again.") }
+        for i in 0..bundles.len() {
+            if id == saved.tree.leaves[i].id && w.bundle == bundles[i] { slots.insert(id,id) }
+        }
+    }
+    for id in ids {
+        if slots.lookup(id) == .Some(id) { continue }
+        let w = m.window(id)?
+        let found = for i in 0..bundles.len() {
+            let key = saved.tree.leaves[i].id
+            if bundles[i] == w.bundle && !slots.contains(key) {
+                slots.insert(key,id)
+                break true
+            }
+        } else { false }
+        if !found { fail .Message("Visible windows do not fit this workspace. Close or float extra windows first.") }
+    }
+    let missing: Vec<str> = []
+    for i in 0..bundles.len() {
+        if !slots.contains(saved.tree.leaves[i].id) && !missing.contains(bundles[i]) { missing.push(bundles[i].clone()) }
+    }
+    if !missing.is_empty() { return missing }
+    for leaf in mut saved.tree.leaves { leaf.id = slots.get(leaf.id) ?? fail invalid() }
+    for group in mut saved.tree.stacks {
+        for id in mut group { id = slots.get(id) ?? fail invalid() }
+    }
+    m.recall_layout(saved)?
+    []
+}
+
+fn Daemon.launch(mut d: Daemon, name: str) -> str needs { std.sys.Fs, macos.system.Mac } fails { Error } {
+    let book = LayoutBook.read(d.layout_path)?
+    let .Some(saved) = book.entries.lookup(name) else { fail .Message("Unknown layout '$name'.") }
+    let display = d.model.current_display()
+    let plan = Launch { display, space:d.model.display(display)?.current, saved, token:uuid(),
+        deadline:macos.system.uptime_ns()+30_000_000_000 }
+    if plan.token.is_empty() { fail .Message("Cannot identify this launch.") }
+    let missing = d.model.match_launch(plan)?
+    d.launching = .None
+    if missing.is_empty() { return "" }
+    if missing.len() > 32 { fail .Message("Cannot open more than 32 apps at once.") }
+    let request = LaunchRequest { token:plan.token.clone(), bundles:missing }
+    d.launching = .Some(move plan)
+    std.json.encode(request)
+}
+
+fn Daemon.resume_launch(mut d: Daemon, token: str) -> bool needs { macos.system.Mac } fails { Error } {
+    let .Some(plan) = d.launching else { fail .Message("Launch superseded.") }
+    if token != plan.token || macos.system.uptime_ns() >= plan.deadline { fail .Message("Launch expired or superseded.") }
+    if !d.model.match_launch(plan)?.is_empty() { return false }
+    d.launching = .None
+    true
+}
+
+// The client waits for Launch Services and asks the daemon to reconcile
+// the original snapshot. Interrupting the client stops retries.
+fn open_workspace(path: str, request: str) -> str needs {
+    std.sys.Process, macos.system.Mac, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { Error } {
+    let plan = std.json.decode<LaunchRequest>(request) ?? fail invalid()
+    if plan.bundles.len() > 32 || plan.bundles.any({ b => !valid_bundle(b) }) { fail invalid() }
+    for bundle in plan.bundles {
+        let cmd = std.sys.command("/usr/bin/open")
+        cmd.args = ["-g","-b",bundle.clone()]
+        let result = std.sys.Process.run_status(cmd) ?? fail .Message("Cannot open $bundle.")
+        if !(result.status == .Code { code:0 }) { fail .Message("Cannot open $bundle.") }
+    }
+    let end = std.sys.Clock.now()+12_000_000_000
+    while std.sys.Clock.now() < end {
+        std.sys.Clock.sleep(std.time.millis(250))
+        if send(path,"resumeLayout",[plan.token.clone()])?.is_empty() { return "" }
+    }
+    fail .Message("Timed out waiting for the saved windows. Open any missing windows and retry.")
+}

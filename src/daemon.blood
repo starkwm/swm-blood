@@ -10,6 +10,7 @@ struct Reload {
 }
 
 struct Daemon {
+    launching: Option<Launch> = .None
     layout_path: str = ""
     configuring: bool = false
     journal: Journal = Journal {}

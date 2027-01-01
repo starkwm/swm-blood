@@ -1,0 +1,63 @@
+namespace swm
+
+test "launch waits for missing apps and remaps stack members even when window IDs are reused" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.fake.Mac, macos.system.Mac } {
+            let m = tiled_manager()
+            m.windows[0].bundle = "com.example.A"
+            m.windows[1].bundle = "com.example.B"
+            m.windows[2].bundle = "com.example.B"
+            m.arrange_tiles("stack","44")?
+            let plan = Launch { display:7,space:10,saved:m.snapshot_layout()?,token:"launch",deadline:0 }
+            let other = tiled_manager()
+            other.windows[0].bundle = "com.example.B"
+            other.windows[1].bundle = "com.example.A"
+            other.windows[2].bundle = "com.example.C"
+            assert (try other.match_launch(plan)) is .Err(_)
+            other.windows[0].visible = false
+            other.windows[2].visible = false
+            let before = other.plan(0)
+            assert other.match_launch(plan)? == ["com.example.B"]
+            assert other.plan(0).get(43)? == before.get(43)?
+            other.windows[0].visible = true
+            other.windows[2].visible = true
+            other.windows[2].bundle = "com.example.B"
+            let _ = other.plan(0)
+            assert other.match_launch(plan)?.is_empty()
+            let result = other.plan(0)
+            assert result.get(43)? == result.get(44)? && result.get(42)? != result.get(44)?
+            other.travel("undo")?
+            assert other.plan(0).get(43)? != other.plan(0).get(44)?
+            plan.space = 20
+            assert (try other.match_launch(plan)) is .Err(_)
+        }
+    }
+}
+
+test "a pending launch uses its original layout and rejects stale and replayed requests" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac, macos.fake.Mac, std.sys.Host } {
+            let dir = "/tmp/swm-launch-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+            std.sys.Fs.make_dir_all(dir)?
+            defer { let _ = try std.sys.Fs.remove_tree(dir) }
+            let d = Daemon { model:tiled_manager(), layout_path:"$dir/layouts.json" }
+            for w in mut d.model.windows { w.bundle = "com.example.Editor" }
+            d.model.arrange_tiles("stack","43")?
+            let _ = d.model.named_layout(d.layout_path,"save","work")?
+            d.model.arrange_tiles("unstack","")?
+            let _ = d.model.windows.pop()?
+            let _ = d.model.plan(0)
+            let request = std.json.decode<LaunchRequest>(d.launch("work")?)?
+            assert request.bundles == ["com.example.Editor"]
+            assert (try d.resume_launch("wrong")) is .Err(_)
+            assert !d.resume_launch(request.token)?
+            let _ = d.model.named_layout(d.layout_path,"remove","work")?
+            d.model.windows.push(Window { id:90,pid:12,app:"New",bundle:"com.example.Editor",frame:screen(),spaces:[10],display:7 })
+            let _ = d.model.plan(0)
+            assert d.resume_launch(request.token)?
+            let placed = d.model.plan(0)
+            assert placed.get(42)? == placed.get(43)? && placed.get(90)? != placed.get(42)?
+            assert (try d.resume_launch(request.token)) is .Err(_)
+        }
+    }
+}

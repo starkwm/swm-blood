@@ -4,7 +4,7 @@ Run `make parity` from the Blood checkout with the Swift repository at `../swm`.
 
 The check builds a disposable copy of Swift with a private socket path and a read-only snapshot command. It walks the Swift help tree and compares help text, shell completions, typo diagnostics and exit codes. The reference includes the Blood-only commands, settings and rule help. It compares both clients’ JSON and standard output against a temporary listener. Request IDs vary between calls. The listener echoes each ID. No captured window commands go to a window manager.
 
-Next, both clients talk to a Blood control socket backed by a simulated desktop. Each runs a reload script that invokes the other client. The check verifies settings, rule replacement on commit and restoration after failure. It runs the Blood client’s `doctor` command, checks the empty undo and redo responses, adds a memory rule and verifies that the width limit and both layout switches survive a failed reload. Finally, it compares live display and Space queries from the two implementations. This comparison excludes Space window lists because the Swift snapshot skips application discovery.
+Next, both clients talk to a Blood control socket backed by a simulated desktop. Each runs a reload script that invokes the other client. The check verifies settings, rule replacement on commit and restoration after failure. It runs the Blood client’s `doctor` command, checks empty history and named lists, verifies errors for missing layouts and scratchpads, adds a memory rule and verifies that the width limit and both layout switches survive a failed reload. Finally, it compares live display and Space queries from the two implementations. This comparison excludes Space window lists because the Swift snapshot skips application discovery.
 
 ## Replaying desktop changes
 
@@ -40,3 +40,9 @@ Record the macOS version, display arrangement and any difference in window IDs, 
 - With three windows in dwindle, focus a small tile and enable `swm config smart-insertion on`. Open a fourth window. Check that it splits the roomier tile. Resize a divider and swap two tiles. Run `swm undo` twice, then `swm redo` twice, checking the order and divider after each command.
 - Put `swm config restore-session on` and `swm config preserve-split on` in the test configuration. Restart, adjust a split, swap tiles and float one window. Stop and restart the daemon with the same socket and configuration. Check the frames and float override. Repeat after closing a window while the daemon is stopped.
 - Add a `manage=off remember=on` rule for a test app with a bundle ID. Move and resize its sole window, wait for a scan, then close it and open a new one. Confirm the size and position return. Open another document and confirm swm does not stack it over the first.
+
+### Layout and scratchpad checks
+
+- With three tiled windows in dwindle, run `swm layout insert up` and open a fourth window. Check it appears above the previously focused tile. Run `swm layout balance` and check the split shares follow the visible tile counts.
+- Run `swm layout stack right` from a left tile. Cycle with `swm layout cycle next` and check focus changes within the shared frame. Save with `swm layout save test`, unstack, load with `swm layout load test` and undo. Check the individual frames return. Remove the test layout.
+- Run `swm scratchpad add notes` on a tiled window. Toggle twice and check it minimizes, then returns focused and floating. Remove the scratchpad and check the window tiles again.

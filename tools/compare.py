@@ -206,6 +206,12 @@ test "$("$BLOOD_CLIENT" config smart-insertion)" = on
 "$BLOOD_CLIENT" rule add bundle-id=com.example.app manage=off remember=on
 "$BLOOD_CLIENT" rule list | grep -q remember
 "$BLOOD_CLIENT" rule remove 2
+test "$("$BLOOD_CLIENT" layout list)" = "[]"
+test "$("$BLOOD_CLIENT" scratchpad list)" = "{}"
+for group in layout scratchpad; do
+    if "$BLOOD_CLIENT" "$group" remove missing 2>"$SWM_PARITY_DIR/error"; then exit 1; fi
+    grep -q "Unknown $group 'missing'" "$SWM_PARITY_DIR/error" || { cat "$SWM_PARITY_DIR/error"; exit 1; }
+done
 for op in undo redo; do
     if "$BLOOD_CLIENT" "$op" 2>"$SWM_PARITY_DIR/error"; then exit 1; fi
     grep -q "Nothing to $op" "$SWM_PARITY_DIR/error" || { cat "$SWM_PARITY_DIR/error"; exit 1; }

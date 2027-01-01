@@ -59,6 +59,52 @@ Master, dwindle and monocle centre a single visible tile inside the padded displ
 
 By default dwindle splits the previously focused tile. Set `swm config smart-insertion on` to choose the visible tile with the most room after allowing for the gap and both windows’ known minimum sizes. Ties favour the usual insertion point. If no tile fits, dwindle uses the usual insertion point and tries its existing minimum-size adjustments. Existing windows keep their order until a new window arrives.
 
+## Arranging tiles
+
+The Blood client and daemon support these commands on the current display and Space.
+
+```fish
+swm layout insert left
+swm layout balance
+swm layout stack right
+swm layout cycle next
+swm layout unstack
+```
+
+In dwindle, `insert left|right|up|down` chooses which side of the focused tile receives the next new tiled window. It overrides smart insertion once. Floating windows do not consume it. Use `insert cancel` to clear it. Hiding or closing the anchor or leaving dwindle also clears it.
+
+In dwindle, `balance` divides each split in proportion to the number of visible tiles on either side. Gaps, minimum sizes and the usual ratio limits still apply. In master, it resets the master share to half.
+
+In master or dwindle, `stack` puts the focused window on the same tile as a target. Specify `left`, `right`, `up`, `down`, `recent` or a window ID. The windows share a frame and remain open. Use `cycle next|prev` to raise another visible member. A stack counts as one tile for balance and swaps. Use `unstack` to return the focused member to its own slot.
+
+### Named layouts
+
+```fish
+swm layout save coding
+swm layout list
+swm layout load coding
+swm layout remove coding
+```
+
+Save records the master or dwindle mode, visible tiled window IDs, stack membership, master placement and ratio, and split tree. Reusing a name replaces the saved layout. List prints a JSON array of names.
+
+Load requires a tiled layout with the same number of visible tiled windows, counting stack members individually. Matching IDs keep their slots. Other windows fill the vacancies in current tile order. A count mismatch leaves the layout unchanged. Load does not launch apps, move windows between Spaces or change padding and gaps.
+
+Named layouts are independent of `restore-session`. The daemon writes them atomically beside its socket with the suffix `.layouts.json`. They survive daemon restarts while this file exists. The default temporary directory may be cleared. Use a private directory for a custom socket. The file omits window titles.
+
+## Scratchpads
+
+```fish
+swm scratchpad add notes
+swm scratchpad toggle notes
+swm scratchpad list
+swm scratchpad remove notes
+```
+
+Add gives the focused window a name and floats it. Use `hide NAME` to minimize it, `show NAME` to restore and focus it on its Space, or `toggle NAME` to switch between the two. List prints a JSON object mapping names to window IDs. Remove releases the window, restores it if minimized and lets its previous floating policy apply again. Names expire when the window closes or the daemon exits.
+
+Layout and scratchpad names must contain a non-whitespace character, fit in 128 bytes and start with a character other than a dash.
+
 ## Layout history and sessions
 
 ```fish
@@ -67,7 +113,7 @@ swm undo
 swm redo
 ```
 
-Undo and redo apply to the current display and Space. Each keeps up to 32 tiled swaps and split edits in memory, including mouse swaps, dwindle corner resizes and master divider drags. A new edit clears redo. Changing layout settings that redefine splits, replacing a native tab ID, adding or removing a tile, or restarting the daemon clears the relevant history. Floating moves, focus changes and app launches are outside this history.
+Undo and redo apply to the current display and Space. History keeps up to 32 edits in memory, including swaps, split changes, mouse edits, balancing, stacking, unstacking and loading named layouts. A new edit clears redo. Changing layout settings that redefine splits, replacing a native tab ID, adding or removing a tile, or restarting the daemon clears the relevant history. Floating moves, focus changes and app launches are outside this history.
 
 To restore layouts on startup, put these commands in your configuration file. Place the restore setting before layout commands to avoid arranging twice.
 
@@ -77,11 +123,11 @@ swm config layout dwindle
 swm config preserve-split on
 ```
 
-You can scope either new setting with `--space current` or `--space INDEX`. After startup configuration finishes, a matching session restores layout mode, tile order, master placement and ratio, split ratios, reversed splits and manual float overrides. Enable `preserve-split` to retain explicit split directions. Other settings such as gaps and padding come from the current configuration.
+You can scope either new setting with `--space current` or `--space INDEX`. After startup configuration finishes, a matching session restores layout mode, tile order, stacks, master placement and ratio, split ratios, reversed splits and manual float overrides. Enable `preserve-split` to retain explicit split directions. Other settings such as gaps and padding come from the current configuration.
 
 The daemon matches display UUID, Space ID, window ID, process ID and bundle ID. Closed windows drop out of the tree and new windows join normally. Restoration does not launch apps or move windows between Spaces. Changing `restore-session` while running affects saving. Loading happens at startup.
 
-When restoration or an app memory rule is enabled, swm checks for changes every two seconds and on normal shutdown. It saves a versioned JSON file atomically beside the socket, appending `.session.json` to the socket path. The default location is the user’s temporary directory. A custom `SWM_SOCKET` gives the daemon its own file. Use a private directory. The file contains window identities, layout data and any remembered app geometry. It omits titles, rule patterns and undo history. To forget all saved data, stop the daemon and remove that file.
+When restoration or an app memory rule is enabled, swm checks for changes every two seconds and on normal shutdown. It saves a versioned JSON file atomically beside the socket, appending `.session.json` to the socket path. The default location is the user’s temporary directory. A custom `SWM_SOCKET` gives the daemon its own file. Use a private directory. The file contains window identities, layout data and any remembered app geometry. It omits titles, rule patterns and undo history. To forget the automatic session, stop the daemon and remove that file.
 
 ## Windows and displays
 

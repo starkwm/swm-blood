@@ -63,6 +63,8 @@ To keep your layout across daemon restarts, add `swm config restore-session on` 
 
 Use [`swm layout`](docs/commands.md#arranging-tiles) to choose where the next tile opens, balance splits, stack windows or save and recall a named layout. Use [`swm scratchpad`](docs/commands.md#scratchpads) to toggle a named floating window.
 
+Enable [window feedback](docs/commands.md#window-feedback) with `swm config focus-border on`, `swm config insertion-preview on` or `swm config stack-indicator on`. Run `swm layout launch coding` to open the apps for a [saved layout](docs/commands.md#named-layouts). Use [`swm subscribe`](docs/commands.md#desktop-events) to follow changes in another tool.
+
 Use `swm undo` and `swm redo` for tiled edits, including mouse edits and named layout recalls. See [layout history and sessions](docs/commands.md#layout-history-and-sessions) or run `./swm --help`.
 
 ## Differences from Swift swm

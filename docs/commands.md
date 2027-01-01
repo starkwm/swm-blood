@@ -15,6 +15,19 @@ swm query space
 
 Singular queries default to the focused object and accept an optional one-based display or Space index, or a window ID. An explicit window ID of `0` returns `null`. Omit the ID to query the focused window. Plural queries accept one of `--display INDEX`, `--space INDEX` or `--window ID`. Selecting a single object returns JSON null if missing. An empty collection returns an empty array. Use indexes for commands even when the JSON includes native IDs.
 
+## Desktop events
+
+```fish
+swm subscribe
+swm subscribe | jq --unbuffered '.focus'
+```
+
+The Blood client prints one JSON object immediately and another when the desktop state changes. Each line is a complete snapshot. Use Control-C to stop. Reconnect after a daemon restart to get a fresh snapshot. The daemon accepts up to 16 subscribers and disconnects stalled readers when their socket queue fills.
+
+- `focus` is the focused window ID and `active` is the active Space ID. Zero indicates no selection.
+- `windows` lists IDs, display and Space IDs, frames as `[x,y,width,height]`, visibility, minimized state and the reason a window is outside tiling. The stream omits titles.
+- `layouts` describes the current Space on each display. It includes the mode, master placement, gap, padding in clockwise order from the top, the tree with stack memberships and the pending insertion. IDs are native IDs.
+
 ## Arrangement diagnostics
 
 Run `swm doctor` with the Blood daemon running. It reads the last successful desktop scan without triggering another scan or moving any windows. The report includes the scan age, visible and tiled counts, windows outside tiling and the 16 most recent changes. The history stays in memory, omits window titles and resets when the daemon stops.
@@ -34,6 +47,7 @@ Omit a setting's value to print it. Global changes replace that setting on exist
 | master-ratio, split-ratio | 0.1 to 0.9 |
 | preserve-split | on, off |
 | smart-insertion | on, off (default) |
+| focus-border, insertion-preview, stack-indicator | on, off (default) |
 | restore-session | on, off (default) |
 | gap | points |
 | single-window-max-width, single-window-max-height | points, 0 disables the limit |
@@ -58,6 +72,21 @@ Master, dwindle and monocle centre a single visible tile inside the padded displ
 ### Smart insertion
 
 By default dwindle splits the previously focused tile. Set `swm config smart-insertion on` to choose the visible tile with the most room after allowing for the gap and both windows’ known minimum sizes. Ties favour the usual insertion point. If no tile fits, dwindle uses the usual insertion point and tries its existing minimum-size adjustments. Existing windows keep their order until a new window arrives.
+
+## Window feedback
+
+```fish
+swm config focus-border on
+swm config insertion-preview on
+swm config stack-indicator --space current on
+swm layout stacks
+```
+
+These switches default to off. Each accepts `--space current` or a one-based Space index. Use `off` to disable a switch or omit the value to read it.
+
+- A blue outline follows the focused window.
+- A green preview marks the expected tile after `swm layout insert`. Cancelling the insertion or opening a tiled window clears the preview. An app’s minimum size can change the final frame.
+- Dots at the top of a stack represent visible members in cycle order. Blue marks the focused member. `swm layout stacks` lists groups on the current display and Space as JSON, including each window’s ID, app, focus and hidden state.
 
 ## Arranging tiles
 
@@ -86,9 +115,13 @@ swm layout load coding
 swm layout remove coding
 ```
 
-Save records the master or dwindle mode, visible tiled window IDs, stack membership, master placement and ratio, and split tree. Reusing a name replaces the saved layout. List prints a JSON array of names.
+Save records the master or dwindle mode, visible tiled window IDs and app bundle IDs, stack membership, master placement and ratio, and split tree. Reusing a name replaces the saved layout. List prints a JSON array of names.
 
 Load requires a tiled layout with the same number of visible tiled windows, counting stack members individually. Matching IDs keep their slots. Other windows fill the vacancies in current tile order. A count mismatch leaves the layout unchanged. Load does not launch apps, move windows between Spaces or change padding and gaps.
+
+Use `swm layout launch coding` when you want to start missing apps. Save older layouts again to include bundle IDs. Launch needs a tiled desktop and a valid bundle ID for each saved window. It first matches surviving windows by ID and app, then assigns replacements from the same app in tile order. Extra or unrelated tiles prevent recall.
+
+The client asks macOS to open each missing app once in the background, up to 32 apps. It waits up to 12 seconds for the expected windows after sending the open requests. Some apps need you to open a document or additional windows. Switching display or Space, starting another launch, or interrupting the client can stop recall. Apps that already opened stay open. The saved arrangement applies in one undoable edit once all windows match.
 
 Named layouts are independent of `restore-session`. The daemon writes them atomically beside its socket with the suffix `.layouts.json`. They survive daemon restarts while this file exists. The default temporary directory may be cleared. Use a private directory for a custom socket. The file omits window titles.
 

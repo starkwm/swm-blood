@@ -2,11 +2,15 @@
 import re
 
 COMMANDS = {
+    "subscribe": "Stream desktop changes as newline-delimited JSON.",
     "doctor": "Report persistent window arrangement problems.",
     "undo": "Undo the last tiled layout edit.",
     "redo": "Reapply the last undone tiled edit.",
 }
 SWITCHES = {
+    "focus-border": "Outline the focused window.",
+    "insertion-preview": "Preview the next directed dwindle split.",
+    "stack-indicator": "Show stack members and highlight the focused one.",
     "smart-insertion": "Split the dwindle tile with the most available room.",
     "restore-session": "Restore saved layouts when the daemon starts.",
 }
@@ -24,6 +28,16 @@ USAGE: swm doctor
 OPTIONS:
   -h, --help              Show help information.
 """}
+PAGES["subscribe"] = f"""OVERVIEW: {COMMANDS['subscribe']}
+
+Receive an initial snapshot and updates when windows, focus or layouts change.
+Press Control-C to stop.
+
+USAGE: swm subscribe
+
+OPTIONS:
+  -h, --help              Show help information.
+"""
 for name in ("undo", "redo"):
     PAGES[name] = f"""OVERVIEW: {COMMANDS[name]}
 
@@ -77,9 +91,11 @@ ACTIONS = {
         "insert": ("side", "Place the next dwindle tile beside the focused tile, or cancel."),
         "balance": ("", "Balance visible dwindle tiles or reset the master split to half."),
         "stack": ("target", "Share the target tile with the focused window."),
+        "stacks": ("", "List stack members on this display and Space as JSON."),
         "unstack": ("", "Return the focused window to its own tile."),
         "cycle": ("direction", "Focus another visible window in this stack."),
         "save": ("name", "Save or replace a layout for the visible tiles."),
+        "launch": ("name", "Open missing apps and match their windows to the saved layout."),
         "load": ("name", "Recall a layout with the same visible window count."),
         "list": ("", "Print saved layout names as JSON."),
         "remove": ("name", "Delete a saved layout."),
@@ -185,7 +201,7 @@ def extend_help(key, text):
         controls = "".join(f"  {name:<24}{COMMANDS[name]}\n" for name in ("undo", "redo"))
         controls += "".join(f"  {name:<24}{desc}\n" for name, desc in GROUPS.items())
         text = text.replace("\nCONFIGURE SUBCOMMANDS:", controls + "\nCONFIGURE SUBCOMMANDS:")
-    commands = {**LIMITS, **SWITCHES} if key else {"doctor": COMMANDS["doctor"]}
+    commands = {**LIMITS, **SWITCHES} if key else {key: COMMANDS[key] for key in ("doctor", "subscribe")}
     rows = "".join(f"  {name:<{26 if key else 24}}{description}\n" for name, description in commands.items())
     return text.replace("\n  See 'swm help", rows + "\n  See 'swm help")
 

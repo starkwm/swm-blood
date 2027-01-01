@@ -80,7 +80,7 @@ fn expand_options(input: Vec<str>) -> Vec<str> {
 }
 
 fn run(input: Vec<str>) -> str needs { std.Unsafe, Focus,
-    Bridge, Native, macos.system.Mac, macos.loop.MainLoop, macos.ax.Changes, macos.lifecycle.Lifecycle, skylight.events.Events, macos.ax.Accessibility, macos.apps.Apps,
+    macos.graphics.CG, skylight.surfaces.Surfaces, Bridge, Native, macos.system.Mac, macos.loop.MainLoop, macos.ax.Changes, macos.lifecycle.Lifecycle, skylight.events.Events, macos.ax.Accessibility, macos.apps.Apps,
     macos.windows.Windows, skylight.windows.Windows, skylight.spaces.Spaces, ipc.service.ControlSocket,
     std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll,
     std.sys.Signals, std.sys.Process, std.sys.Stdio,
@@ -132,6 +132,10 @@ fn run(input: Vec<str>) -> str needs { std.Unsafe, Focus,
         }
         return ""
     }
+    if cmd == "subscribe" {
+        if args.len() != 1 { fail usage_error(cmd, "Unexpected argument '${args[1]}'") }
+        return subscribe(socket)?
+    }
     if cmd == "doctor" || cmd == "undo" || cmd == "redo" {
         if args.len() != 1 { fail usage_error(cmd, "Unexpected argument '${args[1]}'") }
         return send(socket, cmd, [])?
@@ -140,6 +144,7 @@ fn run(input: Vec<str>) -> str needs { std.Unsafe, Focus,
     if args.len() == 1 { return help_page(cmd) }
     check_name(cmd, args[1])?
     let result = send(socket, cmd, args.slice(1, args.len()))?
+    if cmd == "layout" && args[1] == "launch" && !result.is_empty() { return open_workspace(socket,result)? }
     if std.sys.Stdio.is_tty(1) && (cmd == "query" || (cmd == "rule" && args[1] == "list")) {
         return std.json.format_pretty(result) ?? result.clone()
     }

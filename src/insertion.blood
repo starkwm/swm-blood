@@ -27,7 +27,7 @@ fn Layout.insertion_index(l: Layout, area: InsertionArea, incoming: u32, fallbac
     best
 }
 
-@derive(Copy)
+@derive(Copy, std.Json)
 struct NextSplit { anchor: u32, vertical: bool, reversed: bool }
 
 fn Layout.direct(mut l: Layout, id: u32, side: str) {

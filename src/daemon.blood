@@ -11,6 +11,9 @@ struct Reload {
 
 struct Daemon {
     launching: Option<Launch> = .None
+    changed: bool = false
+    last_state: str = ""
+    redraw: bool = false
     layout_path: str = ""
     configuring: bool = false
     journal: Journal = Journal {}
@@ -75,6 +78,8 @@ fn Daemon.reflow(mut d: Daemon, insertion: u32, observed: bool) needs { std.sys.
         }
         d.model.apply_placements(busy)
     }
+    d.changed = true
+    d.redraw = true
     let frames = d.model.plan(insertion)
     if observed { d.journal.observe(d.model, frames, d.dragging, macos.system.uptime_ns()) }
     let cancel: Vec<u32> = []
@@ -131,22 +136,31 @@ fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str ne
     }
     if args.is_empty() { fail invalid() }
     let action = args[0]
-    d.model.log("debug", "daemon recv: ${request.command} $action")
+    if request.command != "resumeLayout" { d.model.log("debug", "daemon recv: ${request.command} $action") }
     let rest = args.slice(1, args.len())
     let message = ""
     match request.command {
+        "resumeLayout" => {
+            if !d.dragging.is_empty() || d.reload.is_some() { fail .Message("Layout is busy.") }
+            if !d.resume_launch(action)? { return "waiting" }
+        }
         "layout" | "scratchpad" => {
             if action != "list" && (!d.dragging.is_empty() || d.reload.is_some()) { fail .Message("Layout is busy.") }
             let value = rest.get_cloned(0) ?? ""
+            if action == "stacks" { return d.model.stack_list()? }
             if request.command == "scratchpad" {
                 message = d.model.scratchpad(action, value)?
                 if action != "add" && action != "remove" { return message }
+            } else if action == "launch" {
+                message = d.launch(value)?
+                if !message.is_empty() { return message }
             } else if action == "list" || action == "save" || action == "load" || action == "remove" {
                 message = d.model.named_layout(d.layout_path, action, value)?
                 if action != "load" { return message }
             } else {
                 d.model.arrange_tiles(action, value)?
-                if action == "insert" || action == "cycle" { return "" }
+                if action == "insert" { d.changed = true; d.redraw = true; return "" }
+                if action == "cycle" { return "" }
             }
         }
         "query" => {
@@ -225,6 +239,8 @@ fn Daemon.poll(mut d: Daemon, socket: ipc.service.Socket, delay: u64) needs { st
     std.sys.Fs, std.sys.Stdio, Bridge, Native, macos.system.Mac, macos.apps.Apps, macos.windows.Windows,
     skylight.windows.Windows, skylight.spaces.Spaces, ipc.service.ControlSocket,
 } fails { Error } {
+    if d.launching is .Some(plan) && macos.system.uptime_ns() >= plan.deadline { d.launching = .None }
+    d.publish(socket)
     d.confirm(socket)
     d.model.pump(socket)
     let events = try { ipc.service.ControlSocket.poll(socket, .Some(delay))? } catch { e => fail .Message(e.message()) }
@@ -234,10 +250,11 @@ fn Daemon.poll(mut d: Daemon, socket: ipc.service.Socket, delay: u64) needs { st
                 let envelope = request.value.clone() ?? std.json.Value.Null
                 let wire_id = member(envelope, "id").as_str() ?? ""
                 let code = "invalidRequest"
+                let stream = false
                 let response = try {
                     let request = decode_request(envelope)?
                     let layout = request.command == "layout"
-                    let fresh = request.command == "scratchpad" || (layout && !request.arguments.is_empty() &&
+                    let fresh = request.command == "resumeLayout" || request.command == "scratchpad" || (layout && !request.arguments.is_empty() &&
                         request.arguments[0] != "list" && request.arguments[0] != "remove")
                     if fresh || request.command == "window" || request.command == "display" || request.command == "query" ||
                         request.command == "undo" || request.command == "redo" { d.refresh()? }
@@ -246,7 +263,11 @@ fn Daemon.poll(mut d: Daemon, socket: ipc.service.Socket, delay: u64) needs { st
                             else { request.arguments.get_cloned(0) ?? "" }
                         d.model.receipt = .Some(Receipt { id, wire_id: wire_id.clone(), action })
                     }
-                    let output = d.dispatch(request)?
+                    let output = if request.command == "subscribe" {
+                        if ipc.service.ControlSocket.subscriber_count(socket) >= 16 { fail .Message("Too many subscribers.") }
+                        stream = true
+                        d.model.desktop_state()
+                    } else { d.dispatch(request)? }
                     ipc.message.ControlResponse.with_value(.Str { value: output })
                 } catch {
                     e => {
@@ -256,6 +277,14 @@ fn Daemon.poll(mut d: Daemon, socket: ipc.service.Socket, delay: u64) needs { st
                     }
                 }
                 d.model.receipt = .None
+                d.publish(socket)
+                if stream {
+                    let reply = wire_reply(wire_id, response, code)
+                    reply.keep_open = true
+                    d.last_state = raw(response.value.clone() ?? .Null)?
+                    ipc.service.ControlSocket.reply(socket, id, reply)
+                    continue
+                }
                 if d.model.actions.any({ a => a.receipt is .Some(r) && r.id == id }) { continue }
                 if d.submitted is .Some(transfer) {
                     d.pending.push(Confirmation { id, wire_id, transfer: transfer.clone(), deadline: macos.system.uptime_ns() + 2_000_000_000 })
@@ -289,7 +318,7 @@ fn Daemon.startup(mut d: Daemon, socket: ipc.service.Socket, config: str, signal
 }
 
 fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
-    Bridge, Native, macos.system.Mac, macos.loop.MainLoop, macos.ax.Changes, macos.lifecycle.Lifecycle, skylight.events.Events, macos.ax.Accessibility, macos.apps.Apps, macos.windows.Windows,
+    macos.graphics.CG, skylight.surfaces.Surfaces, Bridge, Native, macos.system.Mac, macos.loop.MainLoop, macos.ax.Changes, macos.lifecycle.Lifecycle, skylight.events.Events, macos.ax.Accessibility, macos.apps.Apps, macos.windows.Windows,
     skylight.windows.Windows, skylight.spaces.Spaces, ipc.service.ControlSocket, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Signals, std.sys.Stdio,
 } fails { Error } {
     if !macos.ax.Accessibility.is_trusted(true) { fail .Message("Grant Accessibility permission to swm and restart.") }
@@ -336,6 +365,8 @@ fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
         session.save(d, macos.system.uptime_ns())
     }
     let fallback: u64 = if stream { 3_000_000_000 } else { 300_000_000 }
+    let overlays = Overlays { surfaces:Vec.new_linear<skylight.surfaces.Surface>() }
+    defer Overlays.close(move overlays)
     let links = Links {}
     defer links.stop(l)
     defer d.monitor.stop()
@@ -347,6 +378,10 @@ fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
         if !d.model.workers.is_empty() { d.model.reap(false) }
         d.poll(socket, 0)?
         session.save(d, macos.system.uptime_ns())
+        if d.redraw {
+            d.redraw = false
+            if (try overlays.update(d.model.feedback())) is .Err(e) { d.model.log("warn", e.message()) }
+        }
         d.monitor.watch(d.model)
         let times = links.update(l, d.model)
         if !d.model.animations.is_empty() || d.model.motion.follow != "off" {

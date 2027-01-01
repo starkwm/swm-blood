@@ -26,8 +26,8 @@ fn wire_change(v: str, decimal: bool) -> std.json.Value fails { Error } {
     unary(if signed(v) { "relative" } else { "absolute" }, n)
 }
 
-const SETTINGS: Vec<str> = ["animation-duration", "animation-easing", "focus-follows-mouse", "layout", "master-ratio", "master-placement", "split-ratio", "preserve-split", "gap", "padding", "single-window-max-width", "single-window-max-height", "smart-insertion", "restore-session"]
-const KEYS: Vec<str> = ["animationDuration", "animationEasing", "focusFollowsMouse", "layout", "masterRatio", "masterPlacement", "splitRatio", "preserveSplit", "gap", "padding", "singleWindowMaxWidth", "singleWindowMaxHeight", "smartInsertion", "restoreSession"]
+const SETTINGS: Vec<str> = ["animation-duration", "animation-easing", "focus-follows-mouse", "layout", "master-ratio", "master-placement", "split-ratio", "preserve-split", "gap", "padding", "single-window-max-width", "single-window-max-height", "smart-insertion", "restore-session", "focus-border", "insertion-preview", "stack-indicator"]
+const KEYS: Vec<str> = ["animationDuration", "animationEasing", "focusFollowsMouse", "layout", "masterRatio", "masterPlacement", "splitRatio", "preserveSplit", "gap", "padding", "singleWindowMaxWidth", "singleWindowMaxHeight", "smartInsertion", "restoreSession", "focusBorder", "insertionPreview", "stackIndicator"]
 const SIDES: Vec<str> = ["top", "bottom", "left", "right"]
 const GRID_KEYS: Vec<str> = ["columns", "rows", "x", "y", "width", "height"]
 const DIRECTIONS: Vec<str> = ["left", "right", "up", "down"]
@@ -71,7 +71,7 @@ fn wire_config(action: str, move args: Vec<str>) -> std.json.Value fails { Error
         let _ = parse_change(Settings {}, action, args)?
         value = match action {
             "layout" => string(v)
-            "preserve-split" | "smart-insertion" | "restore-session" => boolean(v == "on")
+            "preserve-split" | "smart-insertion" | "focus-border" | "insertion-preview" | "stack-indicator" | "restore-session" => boolean(v == "on")
             "master-placement" => unary(if v == "prev" || v == "next" { "cycle" } else { "set" }, string(v))
             _ => wire_change(v, action == "master-ratio" || action == "split-ratio")?
         }
@@ -152,11 +152,12 @@ fn wire_window(action: str, move args: Vec<str>) -> std.json.Value fails { Error
 }
 
 fn wire_command(cmd: str, args: Vec<str>) -> std.json.Value fails { Error } {
-    if (cmd == "doctor" || cmd == "undo" || cmd == "redo") && args.is_empty() { return tag(cmd) }
+    if (cmd == "subscribe" || cmd == "doctor" || cmd == "undo" || cmd == "redo") && args.is_empty() { return tag(cmd) }
     if args.is_empty() { fail invalid() }
     let action = args[0]
     let rest = args.slice(1, args.len())
     let v = args.get_cloned(1) ?? ""
+    if cmd == "resumeLayout" && args.len() == 1 { return unary(cmd,string(action)) }
     if cmd == "query" {
         let kinds: Vec<str> = ["display", "space", "window"]
         if kinds.contains(action) && rest.len() <= 1 {
@@ -199,7 +200,7 @@ fn wire_command(cmd: str, args: Vec<str>) -> std.json.Value fails { Error } {
 
 // Both the client and daemon check the same command shapes.
 fn validate_arrangement(domain: str, action: str, args: Vec<str>) fails { Error } {
-    if action == "list" || (domain == "layout" && (action == "balance" || action == "unstack")) {
+    if action == "list" || (domain == "layout" && (action == "stacks" || action == "balance" || action == "unstack")) {
         if !args.is_empty() { fail invalid() }
         return
     }
@@ -219,7 +220,7 @@ fn validate_arrangement(domain: str, action: str, args: Vec<str>) fails { Error 
                 if !DIRECTIONS.contains(value) && value != "recent" && number(value)? > 4294967295 { fail invalid() }
                 return
             }
-            "save" | "load" | "remove" => {}
+            "save" | "load" | "launch" | "remove" => {}
             _ => fail invalid()
         }
     } else {

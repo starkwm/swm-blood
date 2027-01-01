@@ -206,6 +206,22 @@ test "$("$BLOOD_CLIENT" config smart-insertion)" = on
 "$BLOOD_CLIENT" rule add bundle-id=com.example.app manage=off remember=on
 "$BLOOD_CLIENT" rule list | grep -q remember
 "$BLOOD_CLIENT" rule remove 2
+for setting in focus-border insertion-preview stack-indicator; do
+    test "$("$BLOOD_CLIENT" config "$setting")" = off
+    "$BLOOD_CLIENT" config "$setting" on
+    test "$("$BLOOD_CLIENT" config "$setting")" = on
+done
+python3 - "$BLOOD_CLIENT" <<'PYTHON'
+import json, select, subprocess, sys
+with subprocess.Popen([sys.argv[1], "subscribe"], stdout=subprocess.PIPE) as stream:
+    try:
+        assert select.select([stream.stdout], [], [], 5)[0]
+        assert set(json.loads(stream.stdout.readline())) == {"focus", "active", "windows", "layouts"}
+    finally:
+        stream.terminate()
+PYTHON
+if "$BLOOD_CLIENT" layout launch missing 2>"$SWM_PARITY_DIR/error"; then exit 1; fi
+grep -q "Unknown layout 'missing'" "$SWM_PARITY_DIR/error"
 test "$("$BLOOD_CLIENT" layout list)" = "[]"
 test "$("$BLOOD_CLIENT" scratchpad list)" = "{}"
 for group in layout scratchpad; do

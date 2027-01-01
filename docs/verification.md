@@ -46,3 +46,10 @@ Record the macOS version, display arrangement and any difference in window IDs, 
 - With three tiled windows in dwindle, run `swm layout insert up` and open a fourth window. Check it appears above the previously focused tile. Run `swm layout balance` and check the split shares follow the visible tile counts.
 - Run `swm layout stack right` from a left tile. Cycle with `swm layout cycle next` and check focus changes within the shared frame. Save with `swm layout save test`, unstack, load with `swm layout load test` and undo. Check the individual frames return. Remove the test layout.
 - Run `swm scratchpad add notes` on a tiled window. Toggle twice and check it minimizes, then returns focused and floating. Remove the scratchpad and check the window tiles again.
+
+### Feedback, app launch and subscriptions
+
+- Enable `focus-border`, `stack-indicator` and `insertion-preview`. Stack two windows and cycle focus. Check the highlighted dot against `swm layout stacks`. Click through the border and dots. Move focus to a second display, then disable all three switches and check the overlays disappear.
+- In dwindle, use `swm layout insert left` and cancel it. Repeat with `up` and open a window. Check that the preview disappears and the new window occupies the indicated area.
+- Save a layout containing two apps with one window each. Quit one app, run `swm layout launch NAME` and check both apps return to their slots. Undo and check that the app stays open.
+- Run `swm subscribe` in another terminal. Focus a window, edit a split and change Spaces. Check each JSON line for updated IDs and geometry, then stop the client and check the daemon still answers queries.

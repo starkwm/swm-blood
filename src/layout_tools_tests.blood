@@ -159,3 +159,24 @@ test "scratchpads temporarily float windows, queue minimize and restore, and exp
         }
     }
 }
+
+test "nested split swaps carry ratios and cycle order through a root swap" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            let m = tiled_manager()
+            m.edit_layout(m.window(43)?, "split-ratio", ["0.6"])?
+            m.edit_layout(m.window(43)?, "swap-split", [])?
+            assert m.cycled(42, "next", true)?.id == 44
+            let before = m.plan(0).get(44)?
+            m.edit_layout(m.window(42)?, "swap-split", [])?
+            let after = m.plan(0).get(44)?
+            assert after.x < before.x && after.height == before.height
+            m.spaces[0].settings.layout = "master"
+            assert m.plan(0).get(44)?.x == -1000.0
+            m.spaces[0].settings.layout = "dwindle"
+            m.edit_layout(m.window(42)?, "swap-split", [])?
+            m.edit_layout(m.window(43)?, "swap-split", [])?
+            assert m.cycled(42, "next", true)?.id == 43
+        }
+    }
+}

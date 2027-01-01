@@ -70,6 +70,23 @@ fn Layout.swap_tiles(mut l: Layout, source: u32, target: u32) {
     }
 }
 
+priv fn swapped_path(path: str, parent: str) -> str {
+    let depth = parent.len()
+    if path.len() <= depth || !path.starts_with(parent) { return path.clone() }
+    let side = if path.byte(depth) == 48 { "1" } else { "0" }
+    "$parent$side${path[depth + 1..path.len()]}"
+}
+
+fn Layout.swap_children(mut l: Layout, parent: str) {
+    for leaf in mut l.leaves { leaf.path = swapped_path(leaf.path, parent) }
+    l.leaves.sort_by { a, b => a.path.cmp(b.path) }
+    let branches = Map.new<str, Split>()
+    for path in l.branches.keys_view() {
+        if l.branches.lookup(path) is .Some(split) { branches.insert(swapped_path(path, parent), split) }
+    }
+    l.branches = move branches
+}
+
 fn Layout.parent(l: Layout, id: u32) -> Option<str> {
     for leaf in l.leaves {
         if leaf.id == id && !leaf.path.is_empty() { return .Some(leaf.path[0..leaf.path.len() - 1].clone()) }

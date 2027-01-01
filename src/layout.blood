@@ -50,13 +50,17 @@ struct Split {
 @derive(std.Json, Eq)
 struct Leaf { id: u32, path: str }
 struct Layout {
+    next_split: Option<NextSplit> = .None
+    stacks: Vec<Vec<u32>> = []
     hidden: Set<u32> = Set.new()
     minimum: Map<u32, macos.Size> = Map.new()
     leaves: Vec<Leaf> = []
     branches: Map<str, Split> = Map.new()
 }
 
-fn Layout.swap_tiles(mut l: Layout, a: u32, b: u32) {
+fn Layout.swap_tiles(mut l: Layout, source: u32, target: u32) {
+    let a = l.anchor(source)
+    let b = l.anchor(target)
     for leaf in mut l.leaves {
         if leaf.id == a { leaf.id = b }
         else if leaf.id == b { leaf.id = a }
@@ -80,6 +84,7 @@ fn Layout.sync_windows(mut l: Layout, ids: Vec<u32>, focus: u32, ratio: f64, are
         if !ids.contains(leaf.id) { removed.push(leaf.id) }
     }
     for id in removed {
+        let _ = l.detach(id)
         let parent = l.parent(id) ?? ""
         let depth = parent.len()
         let kept: Vec<Leaf> = []
@@ -97,11 +102,15 @@ fn Layout.sync_windows(mut l: Layout, ids: Vec<u32>, focus: u32, ratio: f64, are
         }
         l.branches = move next
     }
+    if l.next_split is .Some(next) && (!ids.contains(next.anchor) || l.hidden.contains(next.anchor)) {
+        l.next_split = .None
+    }
     let index: u64 = 0
+    let anchor = l.anchor(focus)
     let known = Set.new<u32>()
     for i in 0..l.leaves.len() {
         let _ = known.insert(l.leaves[i].id)
-        if l.leaves[index].id != focus { index = i }
+        if l.leaves[index].id != anchor { index = i }
     }
     let additions: Vec<u32> = []
     for id in ids {
@@ -113,11 +122,18 @@ fn Layout.sync_windows(mut l: Layout, ids: Vec<u32>, focus: u32, ratio: f64, are
     for id in additions {
         let path = ""
         if !l.leaves.is_empty() {
-            if area is .Some(a) && !l.hidden.contains(id) {
+            let split = Split { ratio }
+            if l.next_split is .Some(next) && !l.hidden.contains(id) {
+                let root = l.anchor(next.anchor)
+                index = l.leaves.find_index({ leaf => leaf.id == root }) ?? index
+                split.vertical = .Some(next.vertical)
+                split.reversed = next.reversed
+                l.next_split = .None
+            } else if area is .Some(a) && !l.hidden.contains(id) {
                 index = l.insertion_index(a, id, index)
             }
             path = l.leaves[index].path.clone()
-            l.branches.insert(path.clone(), Split { ratio })
+            l.branches.insert(path.clone(), split)
             l.leaves[index].path.push("0")
             path.push("1")
         }
@@ -132,6 +148,7 @@ priv fn collapse(path: str, parent: str, depth: u64) -> str {
 }
 
 fn Layout.frames(mut l: Layout, screen: macos.Rect, s: Settings) -> Map<u32, macos.Rect> {
+    if !l.stacks.is_empty() { return l.stack_frames(screen, s) }
     let preferred = l.project(screen, s)
     if s.layout != "dwindle" || l.minimum.is_empty() || l.fits(preferred) { return preferred }
     let shown = l.clone()

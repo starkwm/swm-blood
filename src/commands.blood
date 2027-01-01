@@ -129,7 +129,17 @@ fn Manager.neighbour(m: Manager, w: Window, target: str, mode: Navigation) -> Wi
     let ids: Vec<u32> = []
     let i = m.space_index(w.space())?
     let layout = m.spaces[i].layouts.get(w.display) ?? Layout {}
-    for leaf in layout.leaves { if !layout.hidden.contains(leaf.id) { ids.push(leaf.id) } }
+    for leaf in layout.leaves {
+        if layout.hidden.contains(leaf.id) { continue }
+        if (mode == .Tiled || target == "master") && layout.anchor(leaf.id) != leaf.id { continue }
+        ids.push(leaf.id)
+    }
+    if mode == .Tiled && (target == "next" || target == "prev") {
+        let source = layout.anchor(w.id)
+        let .Some(index) = ids.find_index({ id => id == source }) else { fail invalid() }
+        if ids.len() < 2 { fail invalid() }
+        return m.window(ids[cycle(index, ids.len(), target)])?
+    }
     if target == "master" {
         if m.spaces[i].settings.layout != "master" || ids.is_empty() { fail .Message("window is not in a master layout: ${w.id}") }
         return m.window(ids[0])?
@@ -183,7 +193,7 @@ fn Manager.edit_layout(mut m: Manager, w: Window, action: str, args: Vec<str>) f
         l.swap_tiles(w.id, other.id)
     } else {
         if s.layout != "dwindle" { fail layout_error(w.id, action, args) }
-        let .Some(path) = l.visible_parent(w.id) else { fail layout_error(w.id, action, args) }
+        let .Some(path) = l.folded().visible_parent(l.anchor(w.id)) else { fail layout_error(w.id, action, args) }
         let .Some(split) = l.branches.lookup(path) else { fail invalid() }
         if action == "split-ratio" {
             if args.len() != 1 { fail invalid() }
@@ -198,7 +208,7 @@ fn Manager.edit_layout(mut m: Manager, w: Window, action: str, args: Vec<str>) f
         }
         l.branches.insert(path, split)
     }
-    m.spaces[index].commit_edit(w.display, move l, s.master)
+    m.spaces[index].commit_edit(w.display, move l, s)
 }
 
 fn transfer(r: macos.Rect, src: macos.Rect, dst: macos.Rect) -> macos.Rect {

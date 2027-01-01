@@ -66,6 +66,14 @@ priv fn Manager.rebind_tab(mut m: Manager, change: TabChange) -> bool {
     }
     let _ = m.spaces[index].history.remove(d.id)
     layout.leaves[i].id = id
+    for group in mut layout.stacks {
+        for member in mut group { if member == old { member = id } }
+    }
+    if layout.next_split is .Some(next) && next.anchor == old {
+        let updated = next
+        updated.anchor = id
+        layout.next_split = .Some(updated)
+    }
     m.spaces[index].layouts.insert(d.id, move layout)
     // Keep logical overrides, never transfer AX tokens or in-flight writes.
     if m.manual.remove(old) is .Some(value) { m.manual.insert(id, value) }

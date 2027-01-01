@@ -1,0 +1,43 @@
+namespace swm
+
+fn Manager.arrange_tiles(mut m: Manager, action: str, value: str) needs { macos.system.Mac, macos.apps.Apps } fails { Error } {
+    let display = m.current_display()
+    let index = m.space_index(m.display(display)?.current)?
+    let .Some(l) = m.spaces[index].layouts.lookup(display) else { fail .Message("No layout on this display.") }
+    let settings = m.spaces[index].settings.clone()
+    if settings.layout != "master" && settings.layout != "dwindle" { fail .Message("Choose master or dwindle first.") }
+    if action == "balance" {
+        if settings.layout == "master" { settings.master = 0.5 }
+        else { l.balance() }
+    } else if action == "insert" && value == "cancel" {
+        l.next_split = .None
+        m.spaces[index].layouts.insert(display, move l)
+        return
+    } else {
+        let w = m.select("")?
+        if !eligible_tile(w) || w.desktop != m.spaces[index].id { fail .Message("Focus a visible tiled window.") }
+        match action {
+            "insert" => {
+                if settings.layout != "dwindle" { fail .Message("Directional insertion requires dwindle.") }
+                l.direct(w.id, value)
+                m.spaces[index].layouts.insert(display, move l)
+                return
+            }
+            "stack" => {
+                let target = if DIRECTIONS.contains(value) { m.neighbour(w, value, .Tiled)? } else { m.select(value)? }
+                if !eligible_tile(target) || target.desktop != w.desktop || target.display != display {
+                    fail .Message("Choose a visible tile on this display and Space.")
+                }
+                l.join_stack(w.id, target.id)?
+            }
+            "unstack" => if !l.detach(w.id) { fail .Message("The focused window is not stacked.") }
+            "cycle" => {
+                let id = l.stack_neighbour(w.id, value)?
+                m.focus_window(m.window(id)?)?
+                return
+            }
+            _ => fail invalid()
+        }
+    }
+    m.spaces[index].commit_edit(display, move l, settings)
+}

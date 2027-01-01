@@ -36,7 +36,7 @@ priv fn dragged_ratio(first: macos.Rect, second: macos.Rect, vertical: bool, bef
 priv fn Layout.region(l: Layout, path: str, frames: Map<u32, macos.Rect>) -> Option<macos.Rect> {
     let result: Option<macos.Rect> = .None
     for leaf in l.leaves {
-        if !leaf.path.starts_with(path) { continue }
+        if !leaf.path.starts_with(path) || l.anchor(leaf.id) != leaf.id { continue }
         let .Some(r) = frames.lookup(leaf.id) else { continue }
         if result is .Some(b) {
             let x = std.num.min(r.x, b.x)
@@ -70,6 +70,7 @@ priv fn Settings.resize_master(mut s: Settings, l: Layout, before: macos.Rect, a
     let leading = s.placement == "left" || s.placement == "top"
     let master: Option<macos.Rect> = .None
     for leaf in l.leaves {
+        if l.anchor(leaf.id) != leaf.id { continue }
         let .Some(stack) = frames.lookup(leaf.id) else { continue }
         let .Some(main) = master else { master = .Some(stack); continue }
         let first = if leading { main } else { stack }
@@ -81,7 +82,7 @@ priv fn Settings.resize_master(mut s: Settings, l: Layout, before: macos.Rect, a
     }
 }
 
-priv fn eligible_tile(w: Window) -> bool {
+fn eligible_tile(w: Window) -> bool {
     w.visible && !w.cached && w.has_ax && !w.minimized && !w.fullscreen && w.reason.is_empty() && w.desktop != 0
 }
 
@@ -105,7 +106,7 @@ fn Manager.drop_tile(mut m: Manager, old: Window, drop: Drop) needs { Bridge, ma
     if mode != "master" && mode != "dwindle" { return }
     if moved_edge(before.width, w.frame.width) || moved_edge(before.height, w.frame.height) {
         if mode == "master" { settings.resize_master(layout, before, w.frame, frames) }
-        else { layout.resize_tile(w.id, before, w.frame, frames) }
+        else { layout.resize_tile(layout.anchor(w.id), before, w.frame, frames) }
     } else {
         if !moved_edge(before.x, w.frame.x) && !moved_edge(before.y, w.frame.y) { return }
         for other in m.windows {
@@ -117,7 +118,7 @@ fn Manager.drop_tile(mut m: Manager, old: Window, drop: Drop) needs { Bridge, ma
             break
         }
     }
-    m.spaces[index].commit_edit(w.display, move layout, settings.master)
+    m.spaces[index].commit_edit(w.display, move layout, settings)
 }
 
 fn Manager.tiling_visible(m: Manager) -> bool {

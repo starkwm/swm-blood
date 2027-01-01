@@ -134,3 +134,30 @@ test "direct writes correct drift once using the observed frame" {
         assert FrameTrace.writes() == [1000.0, -1000.0]
     }
 }
+
+layer FailedRollback: FrameWriter {
+    fn position(_el: u64, point: macos.Point) -> bool { point.x == 20.0 }
+    fn resize(_el: u64, size: macos.Size) -> bool { size.width == 300.0 }
+}
+
+test "worker errors identify failed rollback and preserve the command and window ID" {
+    provide { Native, macos.system.Mac, FailedRollback } {
+        let target = macos.Rect { x: 40.0, y: 0.0, width: 300.0, height: 200.0 }
+        assert (try apply_frame(1, screen(), target, false, 0)) is .Err(.SizeRollback)
+        let growing = macos.Rect { x: 20.0, y: 0.0, width: 1200.0, height: 800.0 }
+        assert (try apply_frame(1, screen(), growing, true, 0)) is .Err(.PositionRollback)
+        let job = FrameJob { pid: 2, id: 42, x: 0.0, y: 0.0, width: 300.0, height: 200.0,
+            generation: 0, failure: SIZE_ROLLBACK_FAILED }
+        let buffer = macos.system.words(1 + JOB_SIZE / 8)
+        defer macos.system.Mac.free(buffer)
+        let _ = Native.save_job(buffer + 8, job, JOB_SIZE)
+        let batch = Batch { group: 0, buffer, count: 1 }
+        assert batch.failure("grid") == .Some("could not grid window: 42; resize rollback failed and the window may be partially updated")
+        job.failure = RESIZE_FAILED
+        assert job.failure_message("") == "could not resize window: 42"
+        job.failure = MOVE_FAILED
+        assert job.failure_message("") == "could not move window: 42"
+        job.op = RESTORE
+        assert job.failure_message("") == "could not unminimize window: 42"
+    }
+}

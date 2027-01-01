@@ -222,7 +222,9 @@ fn Daemon.poll(mut d: Daemon, socket: ipc.service.Socket, delay: u64) needs { st
                     let request = decode_request(envelope)?
                     if request.command == "window" || request.command == "display" || request.command == "query" || request.command == "undo" || request.command == "redo" { d.refresh()? }
                     if request.command == "window" || request.command == "display" {
-                        d.model.receipt = .Some(Receipt { id, wire_id: wire_id.clone() })
+                        let action = if request.arguments.contains("--display") { "display" }
+                            else { request.arguments.get_cloned(0) ?? "" }
+                        d.model.receipt = .Some(Receipt { id, wire_id: wire_id.clone(), action })
                     }
                     let output = d.dispatch(request)?
                     ipc.message.ControlResponse.with_value(.Str { value: output })

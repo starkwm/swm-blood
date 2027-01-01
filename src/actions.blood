@@ -6,6 +6,7 @@ const MINIMIZE: u64 = 2
 const RESTORE: u64 = 3
 
 struct Receipt {
+    action: str = ""
     id: ipc.server.RequestId
     wire_id: str
     transfer: Option<Transfer> = .None
@@ -56,10 +57,12 @@ fn Manager.pump(mut m: Manager, socket: ipc.service.Socket) needs { Native, maco
         if !expired && action.batch.is_none() && !blocked { action.batch = Batch.start(action.jobs) }
         let done = false
         let ok = false
+        let message = "Could not start window worker."
         if action.batch is .Some(batch) {
             if Native.wait_group(batch.group, 0) == 0 {
                 done = true
-                ok = batch.succeeded()
+                let verb = if action.receipt is .Some(r) { r.action.clone() } else { "" }
+                if batch.failure(verb) is .Some(reason) { message = reason.clone() } else { ok = true }
                 Native.release_group(batch.group)
                 macos.system.Mac.free(batch.buffer)
             }
@@ -70,12 +73,18 @@ fn Manager.pump(mut m: Manager, socket: ipc.service.Socket) needs { Native, maco
         }
         if done || expired {
             if action.receipt is .Some(reply) {
-                if reply.transfer is .Some(t) && !(t.confirmed() ?? false) { ok = false }
+                if reply.transfer is .Some(t) && t.window is .Some(w) {
+                    if !ok { message = "window moved to Space ${t.target}, but display placement failed: ${w.id}. $message" }
+                    else if !(t.confirmed() ?? false) {
+                        ok = false
+                        message = "display placement changed window ${w.id}'s membership in Space ${t.target}"
+                    }
+                }
                 let response = if ok { ipc.message.ControlResponse.success() }
-                    else { ipc.message.ControlResponse.failure(if expired { "Window action timed out." } else { "Window action failed." }) }
+                    else { ipc.message.ControlResponse.failure(if expired { "Window action timed out." } else { message.clone() }) }
                 ipc.service.ControlSocket.reply(socket, reply.id, wire_reply(reply.wire_id, response, "internalError"))
                 action.receipt = .None
-            } else if done && !ok && !action.reported { m.log("warn", "Could not apply window action.") }
+            } else if done && !ok && !action.reported { m.log("warn", message) }
         }
         // An expired running worker still owns its buffer and serializes its PID.
         if !done { pending.push(action.clone()) }

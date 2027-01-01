@@ -409,7 +409,9 @@ fn focus_element(w: Window) needs { Native, macos.system.Mac } fails { Error } {
     let _ = set_attribute(app, "AXFocusedWindow", el)
     if !set_attribute(el, "AXMain", macos.system.symbol_value(macos.system.Mac.boolean_true_symbol())) { fail .Internal("Cannot make window main.") }
     let raise = macos.system.cf_string("AXRaise")
-    if raise == 0 { fail .Internal("Cannot raise window.") }
-    defer macos.system.Mac.release(raise)
-    if macos.system.Mac.ax_perform_action(el, raise) != 0 { fail .Internal("Cannot raise window.") }
+    // AXMain determines focus success. Some apps do not support AXRaise.
+    if raise != 0 {
+        defer macos.system.Mac.release(raise)
+        let _ = macos.system.Mac.ax_perform_action(el, raise)
+    }
 }

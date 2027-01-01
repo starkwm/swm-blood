@@ -10,6 +10,7 @@ struct Reload {
 }
 
 struct Daemon {
+    configuring: bool = false
     journal: Journal = Journal {}
     pending: Vec<Confirmation> = []
     submitted: Option<Transfer> = .None
@@ -58,6 +59,10 @@ fn Daemon.transaction(mut d: Daemon, args: Vec<str>) -> str needs { macos.system
 }
 
 fn Daemon.reflow(mut d: Daemon, insertion: u32, observed: bool) needs { std.sys.Stdio, Bridge, Native, macos.system.Mac } {
+    if d.configuring && d.model.persistent() {
+        let _ = d.model.plan(insertion)
+        return
+    }
     if !d.model.rules.is_empty() || !d.model.placed.is_empty() {
         d.model.classify()
         let busy = Set.new<u32>()
@@ -264,7 +269,7 @@ fn Daemon.startup(mut d: Daemon, socket: ipc.service.Socket, config: str, signal
 
 fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
     Bridge, Native, macos.system.Mac, macos.loop.MainLoop, macos.ax.Changes, macos.lifecycle.Lifecycle, skylight.events.Events, macos.ax.Accessibility, macos.apps.Apps, macos.windows.Windows,
-    skylight.windows.Windows, skylight.spaces.Spaces, ipc.service.ControlSocket, std.sys.Process, std.sys.Env, std.sys.Signals, std.sys.Stdio,
+    skylight.windows.Windows, skylight.spaces.Spaces, ipc.service.ControlSocket, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Signals, std.sys.Stdio,
 } fails { Error } {
     if !macos.ax.Accessibility.is_trusted(true) { fail .Message("Grant Accessibility permission to swm and restart.") }
     let socket = try { ipc.service.ControlSocket.open(ipc.server.Config { path: path.clone(), service_name: "swm", json_payloads: true })? } catch { e => fail .Message(e.message()) }
@@ -294,7 +299,21 @@ fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
     d.refresh()?
     reconcile_watches(mut watches, l, macos.apps.Apps.running(), d.model.responsive)
     d.model.log("info", "Listening on $path")
-    if !config.is_empty() { d.startup(socket, config, signals)? }
+    let session = SessionFile { path: "$path.session.json" }
+    if !config.is_empty() {
+        d.configuring = true
+        d.startup(socket, config, signals)?
+        d.configuring = false
+        if d.model.persistent() {
+            let _ = d.model.scan()?
+            session.load(mut d.model)
+            d.reflow(d.model.focus, true)
+        }
+    }
+    defer {
+        session.next = 0
+        session.save(d, macos.system.uptime_ns())
+    }
     let fallback: u64 = if stream { 3_000_000_000 } else { 300_000_000 }
     let links = Links {}
     defer links.stop(l)
@@ -306,6 +325,7 @@ fn serve(path: str, config: str, level: str) needs { std.Unsafe, Focus,
         if (std.sys.Signals.try_recv(signals) ?? .None).is_some() { break }
         if !d.model.workers.is_empty() { d.model.reap(false) }
         d.poll(socket, 0)?
+        session.save(d, macos.system.uptime_ns())
         d.monitor.watch(d.model)
         let times = links.update(l, d.model)
         if !d.model.animations.is_empty() || d.model.motion.follow != "off" {

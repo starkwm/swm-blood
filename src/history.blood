@@ -2,6 +2,7 @@ namespace swm
 
 // Snapshots contain the editable tree, never AX handles, hidden state or
 // learned constraints. Each reflow projects it against the current desktop.
+@derive(std.Json)
 struct Tree {
     leaves: Vec<Leaf>
     branches: Map<str, Split>

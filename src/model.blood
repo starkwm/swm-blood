@@ -68,6 +68,7 @@ struct Manager {
     displays: Vec<Display> = []
     spaces: Vec<Space> = []
     windows: Vec<Window> = []
+    preferences: Map<str, Preference> = Map.new()
     placed: Map<u32, Placement> = Map.new()
     manual: Map<u32, bool> = Map.new()
     pending_tab: Option<TabChange> = .None

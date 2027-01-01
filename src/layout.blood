@@ -7,6 +7,7 @@ struct Settings {
     split: f64 = 0.5
     preserve: bool = false
     smart: bool = false
+    restore: bool = false
     gap: i64 = 0
     single_width: i64 = 0
     single_height: i64 = 0
@@ -38,7 +39,7 @@ fn grid(r: macos.Rect, gap: f64, v: [i64]) -> macos.Rect fails { Error } {
     macos.Rect { x: r.x + dx * x.to_f64(), y: r.y + dy * y.to_f64(), width: dx * w.to_f64() - gap, height: dy * h.to_f64() - gap }
 }
 
-@derive(Copy, Eq)
+@derive(std.Json, Copy, Eq)
 struct Split {
     ratio: f64
     vertical: Option<bool> = .None
@@ -46,7 +47,7 @@ struct Split {
 }
 
 // A path names a node in the split tree. Left-to-right leaf order drives master and cycling.
-@derive(Eq)
+@derive(std.Json, Eq)
 struct Leaf { id: u32, path: str }
 struct Layout {
     hidden: Set<u32> = Set.new()

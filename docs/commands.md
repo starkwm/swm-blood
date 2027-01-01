@@ -34,6 +34,7 @@ Omit a setting's value to print it. Global changes replace that setting on exist
 | master-ratio, split-ratio | 0.1 to 0.9 |
 | preserve-split | on, off |
 | smart-insertion | on, off (default) |
+| restore-session | on, off (default) |
 | gap | points |
 | single-window-max-width, single-window-max-height | points, 0 disables the limit |
 | padding | points and/or --top, --bottom, --left, --right with a value each |
@@ -58,7 +59,7 @@ Master, dwindle and monocle centre a single visible tile inside the padded displ
 
 By default dwindle splits the previously focused tile. Set `swm config smart-insertion on` to choose the visible tile with the most room after allowing for the gap and both windows’ known minimum sizes. Ties favour the usual insertion point. If no tile fits, dwindle uses the usual insertion point and tries its existing minimum-size adjustments. Existing windows keep their order until a new window arrives.
 
-## Layout history
+## Layout history and sessions
 
 ```fish
 swm window swap next
@@ -67,6 +68,20 @@ swm redo
 ```
 
 Undo and redo apply to the current display and Space. Each keeps up to 32 tiled swaps and split edits in memory, including mouse swaps, dwindle corner resizes and master divider drags. A new edit clears redo. Changing layout settings that redefine splits, replacing a native tab ID, adding or removing a tile, or restarting the daemon clears the relevant history. Floating moves, focus changes and app launches are outside this history.
+
+To restore layouts on startup, put these commands in your configuration file. Place the restore setting before layout commands to avoid arranging twice.
+
+```fish
+swm config restore-session on
+swm config layout dwindle
+swm config preserve-split on
+```
+
+You can scope either new setting with `--space current` or `--space INDEX`. After startup configuration finishes, a matching session restores layout mode, tile order, master placement and ratio, split ratios, reversed splits and manual float overrides. Enable `preserve-split` to retain explicit split directions. Other settings such as gaps and padding come from the current configuration.
+
+The daemon matches display UUID, Space ID, window ID, process ID and bundle ID. Closed windows drop out of the tree and new windows join normally. Restoration does not launch apps or move windows between Spaces. Changing `restore-session` while running affects saving. Loading happens at startup.
+
+When restoration or an app memory rule is enabled, swm checks for changes every two seconds and on normal shutdown. It saves a versioned JSON file atomically beside the socket, appending `.session.json` to the socket path. The default location is the user’s temporary directory. A custom `SWM_SOCKET` gives the daemon its own file. Use a private directory. The file contains window identities, layout data and any remembered app geometry. It omits titles, rule patterns and undo history. To forget all saved data, stop the daemon and remove that file.
 
 ## Windows and displays
 
@@ -124,6 +139,16 @@ swm rule clear
 ```
 
 Filters are app and title regular expressions and exact bundle-id matches. Use `!=` to invert a filter. All filters must match. Later matching actions override earlier ones independently. A rule can choose a display or a Space. Grid placement waits for a floating, resizable window. A manual float setting takes precedence over management rules. Remove by label or one-based index.
+
+### Remembering floating windows
+
+```fish
+swm rule add label=documents bundle-id=com.apple.TextEdit manage=off remember=on
+```
+
+Add this rule to your configuration to reuse the last floating size and position for a bundle across launches. The first eligible window supplies the initial frame. Later moves and resizes update it. A new window uses the saved size in points and relative position within its current display, clamped to the available area. A second document opening beside an existing floating window keeps its own frame. An explicit grid takes priority.
+
+`remember=on` works independently of session restoration. It needs a bundle ID on the window, ignores dialogs and tiled windows, and never forces a window to float. A later matching `remember=off` disables the behaviour.
 
 ## Client compatibility
 

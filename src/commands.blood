@@ -94,7 +94,7 @@ fn Manager.cycled(m: Manager, source: u32, direction: str, fallback: bool) -> Wi
     m.window(if direction == "next" { ids[0] } else { ids[ids.len() - 1] })?
 }
 
-priv fn Window.floating(w: Window) -> bool {
+fn Window.floating(w: Window) -> bool {
     w.reason == "float-layout" || w.reason == "manual" || w.reason == "rule"
 }
 

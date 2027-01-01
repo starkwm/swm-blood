@@ -1,0 +1,55 @@
+namespace swm
+
+// Store size in points and position as a fraction of available movement.
+// A window at the right edge stays there on a differently sized display.
+@derive(std.Json, Copy)
+struct Preference {
+    x: f64
+    y: f64
+    width: f64
+    height: f64
+}
+
+fn Preference.capture(r: macos.Rect, area: macos.Rect) -> Preference {
+    let x = if r.width < area.width { std.num.clamp((r.x - area.x) / (area.width - r.width), 0.0, 1.0) } else { 0.0 }
+    let y = if r.height < area.height { std.num.clamp((r.y - area.y) / (area.height - r.height), 0.0, 1.0) } else { 0.0 }
+    Preference { x, y, width: r.width, height: r.height }
+}
+
+fn Preference.frame(p: Preference, area: macos.Rect) -> Option<macos.Rect> {
+    if !(p.x >= 0.0 && p.x <= 1.0 && p.y >= 0.0 && p.y <= 1.0 && p.width > 0.0 && p.height > 0.0) || !area.is_valid() { return .None }
+    let width = std.num.min(p.width, area.width)
+    let height = std.num.min(p.height, area.height)
+    .Some(macos.Rect { x: area.x + p.x * (area.width - width), y: area.y + p.y * (area.height - height), width, height })
+}
+
+fn Manager.remembers_apps(m: Manager) -> bool {
+    m.rules.any({ rule => rule.properties.lookup("remember") == .Some("on") })
+}
+
+fn Manager.remember_frame(mut m: Manager, w: Window, mut done: Placement) needs { macos.system.Mac, std.sys.Stdio } {
+    if w.bundle.is_empty() || !w.resizable || w.dialog || !w.floating() || w.desktop == 0 || !w.frame.is_valid() {
+        done.last = .None
+        return
+    }
+    if m.animations.contains(w.id) || m.workers.contains(w.pid) || m.writing(w.pid) { return }
+    let .Ok(d) = try m.display(w.display) else { return }
+    if d.current != w.desktop || !d.usable.is_valid() { return }
+    if done.pid != w.pid { done.last = .None }
+    if done.last is .Some(before) {
+        if !same_frame(before, w.frame) { m.preferences.insert(w.bundle.clone(), Preference.capture(w.frame, d.usable)) }
+        done.last = .Some(w.frame)
+        return
+    }
+    done.pid = w.pid
+    done.last = .Some(w.frame)
+    if m.preferences.lookup(w.bundle) is .Some(saved) {
+        // Do not pile multiple documents on top of an existing window.
+        if m.windows.any({ other => other.id != w.id && other.bundle == w.bundle && other.visible &&
+            !other.minimized && other.display == w.display && other.desktop == w.desktop && other.floating() }) { return }
+        let .Some(target) = saved.frame(d.usable) else { return }
+        if same_frame(w.frame, target) { return }
+        if (try m.place(w, target)) is .Ok(_) { done.last = .Some(target) }
+        else { m.log("warn", "Cannot apply remembered frame for window ${w.id}.") }
+    } else { m.preferences.insert(w.bundle.clone(), Preference.capture(w.frame, d.usable)) }
+}

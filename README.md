@@ -59,9 +59,9 @@ swm rule add label=settings bundle-id=com.apple.systempreferences manage=off
 
 Run `./swm reload` to reread the default file, or `./swm reload --config PATH` for another file. A successful reload replaces the old rules. A failed reload discards the staged rules and restores settings. Window moves and programs started by the script cannot be undone.
 
-Use `swm config smart-insertion on` to split the dwindle tile with the most room. This setting defaults to off.
+To keep your layout across daemon restarts, add `swm config restore-session on` to the configuration file. Use `swm config smart-insertion on` to split the dwindle tile with the most room. Both settings default to off. A rule with `remember=on` can restore an app’s floating window position and size independently.
 
-Use `swm undo` and `swm redo` for tiled swaps and split changes, including mouse edits. See [layout history](docs/commands.md#layout-history) or run `./swm --help`.
+Use `swm undo` and `swm redo` for tiled swaps and split changes, including mouse edits. See [layout history and sessions](docs/commands.md#layout-history-and-sessions) or run `./swm --help`.
 
 ## Differences from Swift swm
 

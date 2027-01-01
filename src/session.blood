@@ -1,0 +1,143 @@
+namespace swm
+
+@derive(std.Json)
+struct Occupant {
+    pid: i32
+    bundle: str
+    manual: Option<bool>
+}
+
+@derive(std.Json)
+struct SavedLayout {
+    space: u64
+    display: str
+    mode: str
+    placement: str
+    tree: Tree
+    windows: Map<str, Occupant> = Map.new()
+}
+
+@derive(std.Json)
+struct Session {
+    version: u64
+    layouts: Vec<SavedLayout> = []
+    preferences: Map<str, Preference> = Map.new()
+}
+
+fn Manager.persistent(m: Manager) -> bool {
+    m.defaults.restore || m.spaces.any({ s => s.settings.restore }) || m.remembers_apps()
+}
+
+fn Manager.session(m: Manager) -> Session {
+    let state = Session { version: 1 }
+    if m.remembers_apps() { state.preferences = m.preferences.clone() }
+    for s in m.spaces {
+        if !s.normal || !s.settings.restore { continue }
+        for d in m.displays {
+            let .Some(l) = s.layouts.get_view(d.id) else { continue }
+            if l.leaves.is_empty() { continue }
+            let saved = SavedLayout {
+                space: s.id, display: d.uuid.clone(), mode: s.settings.layout.clone()
+                placement: s.settings.placement.clone(), tree: l.tree(s.settings.master)
+            }
+            for leaf in l.leaves {
+                let .Ok(w) = try m.window(leaf.id) else { continue }
+                if w.display == d.id && w.spaces.len() == 1 && w.space() == s.id {
+                    saved.windows.insert("${w.id}", Occupant { pid: w.pid, bundle: w.bundle.clone(), manual: m.manual.lookup(w.id) })
+                }
+            }
+            if !saved.windows.is_empty() { state.layouts.push(move saved) }
+        }
+    }
+    state
+}
+
+// Require an ordered, full binary tree before following any disk-supplied
+// paths. Limit depth as the minimum-size solver recurses through branches.
+fn Tree.valid(t: Tree) -> bool {
+    if t.leaves.len() != t.branches.len() + 1 || !(t.master >= 0.1 && t.master <= 0.9) { return false }
+    let ids = Set.new<u32>()
+    let prev = ""
+    for leaf in t.leaves {
+        if leaf.id == 0 || !ids.insert(leaf.id) || leaf.path.len() > 128 || t.branches.contains(leaf.path) { return false }
+        if !prev.is_empty() && prev.cmp(leaf.path) != .Less { return false }
+        prev = leaf.path.clone()
+        for i in 0..leaf.path.len() {
+            let bit = leaf.path.byte(i)
+            if bit != '0' && bit != '1' { return false }
+            let .Some(split) = t.branches.lookup(leaf.path[0..i]) else { return false }
+            if !(split.ratio >= 0.1 && split.ratio <= 0.9) { return false }
+        }
+    }
+    true
+}
+
+fn Manager.restore_session(mut m: Manager, state: Session) {
+    if state.version != 1 { return }
+    if m.remembers_apps() { m.preferences = state.preferences.clone() }
+    for saved in state.layouts {
+        let .Ok(index) = try m.space_index(saved.space) else { continue }
+        if !m.spaces[index].normal || !m.spaces[index].settings.restore || !saved.tree.valid() { continue }
+        let settings = m.spaces[index].settings.clone()
+        let .Ok(mode) = try parse_change(settings, "layout", [saved.mode.clone()]) else { continue }
+        let placements: Vec<str> = ["left","top","right","bottom"]
+        if !placements.contains(saved.placement) { continue }
+        for d in m.displays {
+            if d.uuid != saved.display || !belongs(m.spaces[index], d) { continue }
+            let ids: Vec<u32> = []
+            for leaf in saved.tree.leaves {
+                let .Some(owner) = saved.windows.lookup("${leaf.id}") else { continue }
+                let .Ok(w) = try m.window(leaf.id) else { continue }
+                if w.pid != owner.pid || w.bundle != owner.bundle || w.display != d.id ||
+                    w.spaces.len() != 1 || w.space() != saved.space { continue }
+                ids.push(w.id)
+                if owner.manual is .Some(value) { m.manual.insert(w.id, value) }
+            }
+            if ids.is_empty() { continue }
+            let tree = Layout { leaves: saved.tree.leaves.clone(), branches: saved.tree.branches.clone() }
+            tree.sync(ids, 0, settings.split)
+            mode.apply(mut m.spaces[index].settings)
+            m.spaces[index].settings.placement = saved.placement.clone()
+            m.spaces[index].settings.master = saved.tree.master
+            m.spaces[index].layouts.insert(d.id, move tree)
+            let _ = m.spaces[index].history.remove(d.id)
+            if !settings.preserve { m.spaces[index].reset_splits("preserve-split") }
+        }
+    }
+}
+
+const SESSION_MAX: u64 = 4_194_304
+
+struct SessionFile {
+    path: str
+    previous: str = ""
+    next: u64 = 0
+    newer: bool = false
+}
+
+fn SessionFile.load(mut f: SessionFile, mut m: Manager) needs { std.sys.Fs, macos.system.Mac, std.sys.Stdio } {
+    if !m.persistent() || !(std.sys.Fs.exists(f.path) ?? false) { return }
+    let loaded: Option<bool> = try {
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(f.path, SESSION_MAX)?
+        let text = bytes.to_str()?
+        let state = std.json.decode<Session>(text)?
+        f.newer = state.version > 1
+        m.restore_session(state)
+        f.previous = move text
+        true
+    }
+    if loaded.is_none() || f.newer { m.log("warn", "Cannot read saved session at ${f.path}.") }
+}
+
+fn SessionFile.save(mut f: SessionFile, d: Daemon, now: u64) needs { std.sys.Fs, macos.system.Mac, std.sys.Stdio } {
+    if f.newer || now < f.next || d.reload.is_some() || d.model.pending_tab.is_some() || !d.dragging.is_empty() { return }
+    f.next = now + 2_000_000_000
+    if !d.model.persistent() { return }
+    let text = std.json.encode(d.model.session())
+    if text == f.previous { return }
+    if text.len() > SESSION_MAX || (try std.sys.Fs.write_atomic(f.path, std.bytes.of_str(text))) is .Err(_) {
+        d.model.log("warn", "Cannot save session at ${f.path}.")
+        return
+    }
+    f.previous = move text
+}

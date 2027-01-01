@@ -26,8 +26,8 @@ fn wire_change(v: str, decimal: bool) -> std.json.Value fails { Error } {
     unary(if signed(v) { "relative" } else { "absolute" }, n)
 }
 
-const SETTINGS: Vec<str> = ["animation-duration", "animation-easing", "focus-follows-mouse", "layout", "master-ratio", "master-placement", "split-ratio", "preserve-split", "gap", "padding", "single-window-max-width", "single-window-max-height", "smart-insertion"]
-const KEYS: Vec<str> = ["animationDuration", "animationEasing", "focusFollowsMouse", "layout", "masterRatio", "masterPlacement", "splitRatio", "preserveSplit", "gap", "padding", "singleWindowMaxWidth", "singleWindowMaxHeight", "smartInsertion"]
+const SETTINGS: Vec<str> = ["animation-duration", "animation-easing", "focus-follows-mouse", "layout", "master-ratio", "master-placement", "split-ratio", "preserve-split", "gap", "padding", "single-window-max-width", "single-window-max-height", "smart-insertion", "restore-session"]
+const KEYS: Vec<str> = ["animationDuration", "animationEasing", "focusFollowsMouse", "layout", "masterRatio", "masterPlacement", "splitRatio", "preserveSplit", "gap", "padding", "singleWindowMaxWidth", "singleWindowMaxHeight", "smartInsertion", "restoreSession"]
 const SIDES: Vec<str> = ["top", "bottom", "left", "right"]
 const GRID_KEYS: Vec<str> = ["columns", "rows", "x", "y", "width", "height"]
 const DIRECTIONS: Vec<str> = ["left", "right", "up", "down"]
@@ -71,7 +71,7 @@ fn wire_config(action: str, move args: Vec<str>) -> std.json.Value fails { Error
         let _ = parse_change(Settings {}, action, args)?
         value = match action {
             "layout" => string(v)
-            "preserve-split" | "smart-insertion" => boolean(v == "on")
+            "preserve-split" | "smart-insertion" | "restore-session" => boolean(v == "on")
             "master-placement" => unary(if v == "prev" || v == "next" { "cycle" } else { "set" }, string(v))
             _ => wire_change(v, action == "master-ratio" || action == "split-ratio")?
         }

@@ -68,7 +68,7 @@ fn Rule.parse(args: Vec<str>) -> Rule needs { Bridge, macos.system.Mac } fails {
             "grid" => validate_grid(value)?
             "space" => { let _ = number(value)? }
             "display" => if !valid_uuid(value) { let _ = number(value)? }
-            "manage" => if value != "on" && value != "off" { fail invalid() }
+            "manage" | "remember" => if value != "on" && value != "off" { fail invalid() }
             "label" => {
                 let numeric: Option<i64> = try std.num.parse_i64(value)
                 if numeric.is_some() { fail .Message("rule label must not be an integer") }
@@ -79,7 +79,7 @@ fn Rule.parse(args: Vec<str>) -> Rule needs { Bridge, macos.system.Mac } fails {
     }
     if rule.properties.contains("space") && rule.properties.contains("display") { fail invalid() }
     if !rule.properties.contains("manage") && !rule.properties.contains("space") &&
-        !rule.properties.contains("display") && !rule.properties.contains("grid") { fail .Message("Expected a rule action.") }
+        !rule.properties.contains("remember") && !rule.properties.contains("display") && !rule.properties.contains("grid") { fail .Message("Expected a rule action.") }
     rule
 }
 
@@ -124,6 +124,9 @@ fn Manager.rule(mut m: Manager, action: str, args: Vec<str>) -> str needs { Brid
 }
 
 struct Placement {
+    remember: bool = false
+    pid: i32 = 0
+    last: Option<macos.Rect> = .None
     display: str = ""
     space: str = ""
     grid_spec: str = ""
@@ -141,6 +144,7 @@ fn placement(rules: Vec<Rule>, w: Window) -> Placement needs { Bridge, macos.sys
             result.space = v.clone()
             result.display = ""
         }
+        if r.properties.lookup("remember") is .Some(v) { result.remember = v == "on" }
         if r.properties.lookup("grid") is .Some(v) { result.grid_spec = v.clone() }
     }
     result
@@ -186,7 +190,7 @@ fn Manager.apply_placements(mut m: Manager, dragging: Set<u32>) needs { Native, 
         let w = m.windows[i].clone()
         let desired = placement(m.rules, w)
         let done = m.placed.get(w.id) ?? Placement {}
-        if desired.display.is_empty() && desired.space.is_empty() && desired.grid_spec.is_empty() { continue }
+        if !desired.remember && desired.display.is_empty() && desired.space.is_empty() && desired.grid_spec.is_empty() { continue }
         if m.rule_moves.lookup(w.id) is .Some(t) && done.space == desired.space {
             let state = try t.awaiting(w, macos.system.uptime_ns())
             if state is .Err(e) {
@@ -257,6 +261,10 @@ fn Manager.apply_placements(mut m: Manager, dragging: Set<u32>) needs { Native, 
                 }
                 done.grid_spec = desired.grid_spec.clone()
             }
+            if desired.remember && desired.grid_spec.is_empty() && done.display == desired.display &&
+                done.space == desired.space && m.windows[i].visible {
+                m.remember_frame(w, mut done)
+            } else { done.last = .None }
         }
         completed.insert(w.id, done)
     }

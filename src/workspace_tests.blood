@@ -55,6 +55,77 @@ test "workspace undo and redo follow tiled edits and invalidate a divergent futu
     }
 }
 
+test "workspace restart restores matching tiles and preferences without titles or stale manual overrides" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac, std.sys.Host } {
+            let d = Daemon { model: workspace() }
+            let _ = d.model.configure("restore-session", ["--space","current","on"])?
+            let _ = d.model.rule("add", ["bundle-id=example.app","remember=on"])?
+            d.model.windows[0].title = "Secret document"
+            let _ = d.model.plan(0)
+            d.model.edit_layout(d.model.window(42)?, "swap", ["next"])?
+            d.model.edit_layout(d.model.window(43)?, "split-ratio", ["0.35"])?
+            d.model.manual.insert(44, true)
+            d.model.manual.insert(42, false)
+            d.model.preferences.insert("example.app", Preference.capture(screen(),screen()))
+            let before = d.model.plan(0)
+            let dir = "/tmp/swm-session-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+            std.sys.Fs.make_dir_all(dir)?
+            defer { let _ = try std.sys.Fs.remove_tree(dir) }
+            let file = SessionFile { path: "$dir/session.json" }
+            file.save(d, 1)
+            let text = std.sys.Fs.read_text(file.path)?
+            assert !text.contains("Secret document") && !text.contains("title")
+            let m = workspace()
+            let _ = m.rule("add", ["bundle-id=example.app","remember=on"])?
+            let _ = m.configure("restore-session", ["on"])?
+            m.spaces[0].settings.layout = "float"
+            file.load(mut m)
+            assert m.plan(0).get(43)? == before.get(43)?
+            assert m.manual.get(44)? && !m.manual.get(42)? && m.preferences.contains("example.app")
+            let fresh = workspace()
+            fresh.windows[2].pid = 999
+            fresh.spaces[0].settings.restore = true
+            file.load(mut fresh)
+            assert !fresh.manual.contains(44) && fresh.plan(0).contains(44)
+            std.sys.write_text(file.path, "broken")?
+            file.load(mut fresh)
+            assert !fresh.manual.contains(44)
+        }
+    }
+}
+
+test "workspace remembers floating geometry once per app window and gives explicit grids priority" {
+    provide { std.Unsafe } {
+        provide { Bridge, Native, macos.system.Mac, std.sys.Host } {
+            let m = fixture()
+            m.windows[0].bundle = "com.example.Documents"
+            let _ = m.rule("add", ["bundle-id=com.example.Documents","remember=on"])?
+            let idle = Set.new<u32>()
+            m.classify()
+            m.apply_placements(idle)
+            m.windows[0].frame = macos.Rect { x: -400.0, y: 120.0, width: 400.0, height: 300.0 }
+            m.apply_placements(idle)
+            assert m.actions.is_empty()
+            m.displays[0].usable.width = 800.0
+            m.windows[0].id = 99
+            m.windows[0].frame = screen()
+            m.apply_placements(idle)
+            assert m.actions.len() == 1
+            let job = m.actions[0].jobs[0]
+            assert job.id == 99 && job.x == -600.0 && job.y == 120.0 && job.width == 400.0
+            m.actions.clear()
+            m.windows[0].frame.x = -900.0
+            m.apply_placements(idle)
+            assert m.actions.is_empty()
+            let _ = m.rule("add", ["app=Finder","grid=2:1:0:0:1:1"])?
+            m.windows[0].id = 100
+            m.apply_placements(idle)
+            assert m.actions.len() == 1 && m.actions[0].jobs[0].x == -1000.0
+        }
+    }
+}
+
 test "workspace mouse master resize survives IPC undo and redo on its own Space" {
     provide { std.Unsafe } {
         provide { Focus, std.sys.Host, macos.fake.Mac, macos.system.Mac, Native, Bridge, skylight.fake.WindowServer } {
@@ -76,6 +147,29 @@ test "workspace mouse master resize survives IPC undo and redo on its own Space"
                 assert d.model.plan(0).get(42)?.width == (if op == "undo" { 496.0 } else { 576.0 })
             }
             assert d.model.spaces[1].settings.master == 0.5
+        }
+    }
+}
+
+test "workspace refuses invalid saved tree paths, ratios and duplicate windows" {
+    provide { std.Unsafe } {
+        provide { Bridge, macos.system.Mac } {
+            let m = workspace()
+            m.spaces[0].settings.restore = true
+            let _ = m.plan(0)
+            m.manual.insert(42, true)
+            for kind in ["path","ratio","duplicate","scope","display","version"] {
+                let state = m.session()
+                let target = workspace()
+                target.spaces[0].settings.restore = kind != "scope"
+                if kind == "path" { state.layouts[0].tree.leaves[0].path = "x" }
+                if kind == "duplicate" { state.layouts[0].tree.leaves[1].id = 42 }
+                if kind == "ratio" { state.layouts[0].tree.branches.insert("", Split { ratio: 2.0 }) }
+                if kind == "display" { state.layouts[0].display = "another" }
+                if kind == "version" { state.version = 2 }
+                target.restore_session(state)
+                assert target.manual.is_empty() && target.spaces[0].layouts.is_empty()
+            }
         }
     }
 }

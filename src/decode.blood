@@ -73,7 +73,7 @@ fn config_args(key: str, body: std.json.Value) -> Vec<str> fails { Error } {
     } else if !v.is_null() {
         args.push(match key {
             "layout" => raw(v)?
-            "preserveSplit" | "smartInsertion" => match v.as_bool() { .Some(b) => if b { "on" } else { "off" }, .None => fail invalid() }
+            "preserveSplit" | "smartInsertion" | "restoreSession" => match v.as_bool() { .Some(b) => if b { "on" } else { "off" }, .None => fail invalid() }
             "masterPlacement" => raw(first(v)?)?
             _ => change_arg(v)?
         })

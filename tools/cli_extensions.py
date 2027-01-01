@@ -8,6 +8,7 @@ COMMANDS = {
 }
 SWITCHES = {
     "smart-insertion": "Split the dwindle tile with the most available room.",
+    "restore-session": "Restore saved layouts when the daemon starts.",
 }
 LIMITS = {
     f"single-window-max-{axis}": f"Limit the {axis} of a lone tile in points."
@@ -68,6 +69,11 @@ OPTIONS:
 
 
 def extend_help(key, text):
+    if key == "rule add":
+        return text.replace(
+            "display=index|uuid, or space=index. A rule sets",
+            "display=index|uuid, space=index, or remember=on|off.\nA rule sets",
+        ).replace("Examples:", "Use remember=on to reuse the last floating frame for an app bundle.\n\nExamples:")
     if key not in ("", "config"):
         return text
     if not key:

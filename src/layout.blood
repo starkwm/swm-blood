@@ -59,6 +59,23 @@ struct Layout {
     minimum: Map<u32, macos.Size> = Map.new()
     leaves: Vec<Leaf> = []
     branches: Map<str, Split> = Map.new()
+    // New windows split beside `focused`. Swaps move it without changing desktop focus.
+    focused: u32 = 0
+    observed: u32 = 0
+}
+
+fn Layout.observe_focus(mut l: Layout, id: u32) {
+    if id != l.observed && l.leaves.any({ leaf => leaf.id == id }) { l.focused = id }
+    l.observed = id
+}
+
+// Whether a window sits on the left or top side of the split at `path`.
+fn Layout.leading(l: Layout, id: u32, path: str, split: Split) -> bool {
+    let anchor = l.anchor(id)
+    for leaf in l.leaves {
+        if leaf.id == anchor { return (leaf.path.byte(path.len()) == '0') != split.reversed }
+    }
+    false
 }
 
 fn Layout.swap_tiles(mut l: Layout, source: u32, target: u32) {

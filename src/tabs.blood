@@ -66,6 +66,7 @@ priv fn Manager.rebind_tab(mut m: Manager, change: TabChange) -> bool {
     }
     let _ = m.spaces[index].history.remove(d.id)
     layout.leaves[i].id = id
+    if layout.focused == old { layout.focused = id }
     for group in mut layout.stacks {
         for member in mut group { if member == old { member = id } }
     }

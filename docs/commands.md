@@ -198,6 +198,8 @@ swm window swap-split
 swm window toggle-split
 ```
 
+`split-ratio` sets the selected window’s own share of its split, on either side of the divider. After a swap, the next window opens beside the one you swapped until focus changes.
+
 Cycle swaps use the focused tiled window. Split commands affect the nearest dwindle split. Enable preserve-split before toggling its direction.
 
 ## Mouse controls

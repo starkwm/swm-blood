@@ -198,10 +198,12 @@ fn Manager.plan(mut m: Manager, insertion: u32) -> Map<u32, macos.Rect> needs { 
             let layout = space.layouts.remove(d.id) ?? Layout {}
             layout.hidden.clear()
             layout.minimum.clear()
+            layout.observe_focus(insertion)
             for w in m.windows {
                 let retain = w.reason == "native-fullscreen" || w.reason == "pending"
                 if !retain && (w.desktop != space.id || w.display != d.id) { continue }
                 let floating = w.reason == "rule" || w.reason == "manual"
+                if floating && layout.focused == w.id { layout.focused = 0 }
                 if w.visible && (w.reason.is_empty() || w.reason == "float-layout" || floating) {
                     ids.push(w.id)
                     if floating && space.settings.layout != "float" { let _ = layout.hidden.insert(w.id) }
@@ -223,7 +225,7 @@ fn Manager.plan(mut m: Manager, insertion: u32) -> Map<u32, macos.Rect> needs { 
                 .Some(InsertionArea { screen: d.usable, settings: space.settings.clone() })
             } else { .None }
             if space.settings.layout != "dwindle" { layout.next_split = .None }
-            layout.sync_windows(ids, if layout.hidden.contains(insertion) { 0 } else { insertion }, space.settings.split, area)
+            layout.sync_windows(ids, layout.focused, space.settings.split, area)
             let targets = layout.frames(d.usable, space.settings)
             for id in ids {
                 if targets.lookup(id) is .Some(r) { frames.insert(id, r) }

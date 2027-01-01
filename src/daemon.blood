@@ -168,8 +168,14 @@ fn Daemon.dispatch(mut d: Daemon, request: ipc.message.ControlRequest) -> str ne
             return d.model.query(action, rest)?
         }
         "config" => {
-            let value = d.model.configure(action, rest)?
+            let value = d.model.configure(action, rest.clone())?
             if !value.is_empty() { return value }
+            if action == "layout" || action == "master-placement" || action == "preserve-split" ||
+                action == "animation-easing" || action == "focus-follows-mouse" {
+                let selector = take_option(mut rest, "--space")?
+                let scope: Vec<str> = if selector is .Some(v) { ["--space", v.clone()] } else { [] }
+                message = d.model.configure(action, scope)?
+            }
         }
         "rule" => {
             if d.reload is .Some(saved) {

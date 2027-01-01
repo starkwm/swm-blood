@@ -6,6 +6,9 @@ struct Settings {
     master: f64 = 0.5
     split: f64 = 0.5
     preserve: bool = false
+    border: bool = false
+    preview: bool = false
+    indicator: bool = false
     smart: bool = false
     restore: bool = false
     gap: i64 = 0

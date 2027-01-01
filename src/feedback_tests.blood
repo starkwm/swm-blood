@@ -1,0 +1,36 @@
+namespace swm
+
+test "feedback projects the incoming tile and highlights the active stack member" {
+    provide { std.Unsafe } {
+        provide { Bridge, Native, macos.system.Mac, macos.fake.Mac, skylight.fake.WindowServer } {
+            let m = tiled_manager()
+            assert m.feedback().is_empty()
+            for key in ["focus-border","insertion-preview","stack-indicator"] {
+                let _ = m.configure(key, ["--space","current","on"])?
+            }
+            m.arrange_tiles("stack","43")?
+            let frames = m.plan(0)
+            for w in mut m.windows { w.frame = frames.get(w.id)? }
+            m.arrange_tiles("insert","up")?
+            let cues = m.feedback()
+            assert cues.len() == 2 && cues[0].preview && cues[1].border
+            assert cues[1].members == 2 && cues[1].selected == 2
+            let groups = std.json.decode<Vec<Vec<StackMember>>>(m.stack_list()?)?
+            assert groups[0][1].focused && groups[0][1].app == "Finder"
+            let overlays = Overlays { surfaces: Vec.new_linear<skylight.surfaces.Surface>() }
+            defer Overlays.close(move overlays)
+            skylight.fake.WindowControl.set_window(skylight.windows.Window { id:42, owner:skylight.windows.Owner { connection:1,pid:11 }, frame:m.windows[0].frame }, [skylight.types.SpaceId { value:10 }])
+            overlays.update(cues)?
+            overlays.update(cues)?
+            assert skylight.fake.WindowControl.commits().len() == 1
+            overlays.update([])?
+            assert skylight.fake.WindowControl.released().len() == 2
+            skylight.fake.WindowControl.fail_context(true)
+            assert (try overlays.update(cues)) is .Err(_)
+            assert skylight.fake.WindowControl.released().len() == 3
+            m.windows.push(Window { id:45,pid:12,app:"Next",frame:screen(),spaces:[10],display:7 })
+            assert m.plan(0).get(45)? == cues[0].frame
+            assert m.feedback().len() == 1
+        }
+    }
+}

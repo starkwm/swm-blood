@@ -1,0 +1,69 @@
+namespace swm
+
+linear struct Overlays {
+    surfaces: Vec<skylight.surfaces.Surface>
+    visible: Vec<Cue> = []
+}
+
+fn Overlays.close(move o: Overlays) needs { skylight.surfaces.Surfaces } {
+    let Overlays { surfaces, .. } = move o
+    Vec.drain_with(move surfaces) { move s => skylight.surfaces.Surfaces.release(move s) }
+}
+
+priv fn Cue.prepare(c: Cue, surface: skylight.surfaces.Surface) needs {
+    macos.graphics.CG, skylight.surfaces.Surfaces, skylight.spaces.Spaces,
+} fails { Error } {
+    // Ignore mouse events and exclude the overlay from window cycling.
+    skylight.surfaces.Surfaces.tags(surface, (1u64 << 1) | (1u64 << 9) | (1u64 << 18), 1u64 << 11)
+    skylight.surfaces.Surfaces.opacity(surface, false)
+    let result: Option<bool> = try {
+        skylight.surfaces.Surfaces.shadow(surface, 0.0)?
+        let spaces = skylight.spaces.Spaces.space_ids(surface.id())?
+        let target = skylight.types.SpaceId { value:c.space }
+        if !spaces.contains(target) { skylight.surfaces.Surfaces.add_spaces(surface, [target])? }
+        let old: Vec<skylight.types.SpaceId> = [s for s in spaces if s.value != c.space]
+        if !old.is_empty() { skylight.surfaces.Surfaces.remove_spaces(surface, old)? }
+        skylight.surfaces.Surfaces.shape(surface, c.frame)?
+        let ctx = skylight.surfaces.Surfaces.context(surface)?
+        defer macos.graphics.Context.close(move ctx)
+        c.draw(ctx)?
+        ctx.flush()
+        skylight.surfaces.Surfaces.flush(surface)
+        true
+    }
+    if result.is_none() { fail .Message("Could not draw window feedback.") }
+}
+
+fn Overlays.update(mut o: Overlays, cues: Vec<Cue>) needs {
+    macos.graphics.CG, skylight.windows.Windows, skylight.surfaces.Surfaces, skylight.spaces.Spaces,
+} fails { Error } {
+    if cues == o.visible { return }
+    let old = std.mem.replace(mut o.surfaces, Vec.new_linear<skylight.surfaces.Surface>())
+    Vec.drain_with(move old) { move s => skylight.surfaces.Surfaces.release(move s) }
+    o.visible.clear()
+    let changes: Vec<skylight.surfaces.Change> = []
+    let result = try {
+        for c in cues {
+            let .Ok(.Some(w)) = try skylight.windows.Windows.snapshot(c.target) else { continue }
+            if !w.ordered { continue }
+            let surface = skylight.surfaces.Surfaces.create(c.frame.size()) ?? fail .Message("Cannot allocate feedback surface.")
+            let id = surface.id()
+            o.surfaces.push_linear(move surface)
+            c.prepare(o.surfaces[o.surfaces.len_linear()-1])?
+            o.visible.push(c)
+            changes.push(.Move(id, c.frame.origin()))
+            changes.push(.SetLevel(id, w.level))
+            changes.push(.SetSublevel(id, w.sublevel))
+            changes.push(.OrderWindow(id, .Above, c.target))
+        }
+        if !changes.is_empty() && (try skylight.surfaces.Surfaces.commit(changes)) is .Err(_) {
+            fail .Message("Cannot position feedback surfaces.")
+        }
+    }
+    if result is .Err(e) {
+        o.visible.clear()
+        let failed = std.mem.replace(mut o.surfaces, Vec.new_linear<skylight.surfaces.Surface>())
+        Vec.drain_with(move failed) { move s => skylight.surfaces.Surfaces.release(move s) }
+        fail e
+    }
+}
